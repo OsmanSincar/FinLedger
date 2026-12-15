@@ -1,0 +1,70 @@
+services:
+  provision:
+    profiles: [admin]
+    image: postgres:17
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:?Required}
+      PGUSER: ${POSTGRES_USER:?Required}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Required}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Required}
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?Required}
+    volumes:
+      - ./ops/provision.sql:/provision.sql:ro
+    command: ["psql", "-X", "-f", "/provision.sql"]
+
+  migrate:
+    image: finledger-app:latest
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["migrate"]
+    healthcheck:
+      disable: true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Required}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Required}
+
+  app:
+    image: finledger-app:latest
+    pull_policy: never
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      SPRING_PROFILES_ACTIVE: container
+      POSTGRES_DB: ${POSTGRES_DB:?Required}
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?Required}
+      FINLEDGER_ENVIRONMENT: ${FINLEDGER_ENVIRONMENT:-container}
+      FINLEDGER_VERSION: ${FINLEDGER_VERSION:-0.0.1}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  postgres:
+    image: postgres:17
+    container_name: finledger-postgres
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Required}
+      POSTGRES_USER: ${POSTGRES_USER:?Required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Required}
+
+    ports:
+      - "127.0.0.1:5433:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

@@ -1,0 +1,15 @@
+# TASK-001D-R1 validation on 2026-12-15
+
+Java 21.0.9, Maven Wrapper 3.10.2, Spring Boot 4.2.0, PostgreSQL 17.12 and Docker Engine 29.10.1. Reproduction steps are in the [README](../README.md).
+
+| Check | Result |
+| --- | --- |
+| Wrapper clean verify | 31 passed, zero failures, errors or skips. Original 12 plus 19 privilege and upgrade checks. |
+| Testcontainers | Fresh and repeated provisioning, successful migration, preserved legacy history and application startup as ledger_runtime. |
+| PostgreSQL denials | 17 statements returned 42501, including SET ROLE, DDL, trigger disabling, TRUNCATE and history access. |
+| Outage | HTTP 503 DOWN followed by 200 UP without restarting Java. |
+| Development volume | Same PostgreSQL container and finledger_postgres_data volume. V1 checksum 1160129754, installed_on 2026-12-15 17:50:04.587395, one successful row before and after. |
+| Compose | Migration exited 0. Both services healthy. App UID 100. Ten ledger_runtime connections observed. Only RUNTIME_PASSWORD in app credential keys. |
+| HTTP | Local and container health UP, original four system fields, container /actuator/env returned 403. |
+
+The baseline excludes unapproved financial design work. No remote execution or push. See [security limitations](ARCHITECTURE.md).
