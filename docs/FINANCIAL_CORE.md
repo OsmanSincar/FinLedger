@@ -13,9 +13,9 @@ Start from approved infrastructure commit 61d06cd. Follow the [setup instruction
 | V4 | Transaction headers and journal |
 | V5 | Permanent keys, audits and reconciliation results |
 | V6 | Guards, deferred constraints, private posting implementation and two publicized entry points |
-| R__grant_ledger_runtime_privileges | Reset schema object ACLs and reapply the financial allowlist on each Flyway deployment |
+| afterMigrate__restore_financial_privileges | Reset schema object ACLs and reapply the financial allowlist on each Flyway invocation |
 
-The repeatable script includes Flyway's timestamp placeholder. Its history grows with deployments. It assumes a dedicated ledger schema. Review any new objects or grants before deploying. The infrastructure provisioner preserves explicit runtime grants, including unauthorized manual grants. The subsequent migration removes table, column, sequence and routine drift. Provisioning alone cannot certify the financial ACL. A manual grant can take effect immediately until removed. Control owner access and monitor changes.
+The callback assumes a dedicated, migration-owned ledger schema. It runs even when Flyway has no pending migrations. The former repeatable script remains as a static history compatibility entry. Provisioning preserves explicit runtime grants. Run Flyway to remove unexpected table, column, sequence, routine and PUBLIC grants. A manual grant can take effect immediately until removed. See the [security and monitoring guide](SECURITY_OBSERVABILITY.md).
 
 | Object | ledger_runtime |
 | --- | --- |

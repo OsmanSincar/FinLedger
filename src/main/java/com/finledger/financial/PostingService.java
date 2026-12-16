@@ -7,6 +7,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 import java.util.UUID;
 
+import com.finledger.observability.RequestCorrelation;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -61,8 +62,37 @@ public class PostingService {
             throw new IllegalArgumentException("Invalid idempotency key or description");
         }
         String reference = "TXN-" + UUID.randomUUID();
+        var sample = work.startMeasurement();
+        String trace = RequestCorrelation.currentOrNew();
+        Result result = null;
         try {
-            return work.run((actor, trace) -> {
+            result = execute(operation, key, from, to, amount, original, memo, reference, trace);
+            return result;
+        } finally {
+            boolean replay = result != null && result.referenceCode() != null && !reference.equals(result.referenceCode());
+            work.recordPosting(sample, operation, outcome(result), replay, trace);
+        }
+    }
+
+    private String outcome(Result result) {
+        if (result == null) return "error";
+        if ("INSUFFICIENT_FUNDS".equals(result.error())) return "insufficient_funds";
+        if ("IDEMPOTENCY_KEY_CONFLICT".equals(result.error())) return "idempotency_conflict";
+        if ("ALREADY_REVERSED".equals(result.error())) return "already_reversed";
+        return switch (result.status()) {
+            case 201 -> "success";
+            case 400 -> "invalid";
+            case 403 -> "forbidden";
+            case 422 -> "rejected";
+            case 503 -> "unavailable";
+            default -> "error";
+        };
+    }
+
+    private Result execute(String operation, String key, UUID from, UUID to, Money amount, UUID original,
+                           String memo, String reference, String correlationId) {
+        try {
+            return work.run(correlationId, (actor, trace) -> {
                 if (operation.equals("TRANSFER")) {
                     access.require(actor, "CUSTOMER");
                     access.requireOwner(actor, from);

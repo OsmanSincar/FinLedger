@@ -108,7 +108,7 @@ abstract class FinancialFixture {
         var work = new FinancialWork(sql, access, audit, metrics);
         post = new PostingService(work, access, sql, json);
         accounts = new AccountService(sql, access, work, audit);
-        reconciliation = new ReconciliationService(sql, access, audit);
+        reconciliation = new ReconciliationService(sql, access, audit, work);
         admin = user("ADMIN");
         u1 = user("CUSTOMER");
         u2 = user("CUSTOMER");

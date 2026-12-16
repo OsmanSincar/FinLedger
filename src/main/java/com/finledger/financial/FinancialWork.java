@@ -5,7 +5,11 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
 
+import com.finledger.observability.RequestCorrelation;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.security.access.AccessDeniedException;
@@ -16,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 class FinancialWork {
+    private static final Logger LOG = LoggerFactory.getLogger(FinancialWork.class);
     private final JdbcTemplate jdbc;
     private final FinancialAccess access;
     private final FinancialAudit audit;
@@ -32,11 +37,14 @@ class FinancialWork {
     }
 
     <T> T run(BiFunction<UUID, String, T> work) {
+        return run(RequestCorrelation.currentOrNew(), work);
+    }
+
+    <T> T run(String trace, BiFunction<UUID, String, T> work) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Financial operations require a top-level boundary");
         }
         UUID actor = access.current();
-        String trace = UUID.randomUUID().toString();
         for (int number = 1; ; number++) {
             try {
                 return attempt.execute(status -> {
@@ -49,6 +57,8 @@ class FinancialWork {
                 String state = sqlState(failure);
                 if (number < 3 && ("40P01".equals(state) || "55P03".equals(state))) {
                     metrics.counter("financial.retry", "state", state).increment();
+                    RequestCorrelation.correlate(LOG.atInfo(), trace).addKeyValue("sqlState", state)
+                            .addKeyValue("attempt", number).log("financial_retry");
                     try {
                         Thread.sleep((number == 1 ? 50 : 150) + ThreadLocalRandom.current().nextInt(50));
                         continue;
@@ -69,6 +79,27 @@ class FinancialWork {
                 throw failure;
             }
         }
+    }
+
+    Timer.Sample startMeasurement() {
+        return Timer.start(metrics);
+    }
+
+    void recordPosting(Timer.Sample sample, String operation, String outcome, boolean replay, String trace) {
+        metrics.counter("financial.operations", "operation", operation, "outcome", outcome).increment();
+        sample.stop(metrics.timer("financial.transaction.duration", "operation", operation, "outcome", outcome));
+        if (replay || outcome.equals("idempotency_conflict")) {
+            metrics.counter("financial.idempotency", "outcome", replay ? "replay" : "conflict").increment();
+        }
+        RequestCorrelation.correlate(LOG.atInfo(), trace).addKeyValue("operation", operation)
+                .addKeyValue("outcome", outcome).addKeyValue("replayed", replay).log("financial_operation");
+    }
+
+    void recordReconciliation(int discrepancies, String trace) {
+        metrics.counter("financial.reconciliation.runs", "outcome", discrepancies == 0 ? "matched" : "mismatch").increment();
+        metrics.counter("financial.reconciliation.discrepancies").increment(discrepancies);
+        RequestCorrelation.correlate(LOG.atInfo(), trace).addKeyValue("mismatch", discrepancies > 0)
+                .log("financial_reconciliation");
     }
 
     static String sqlState(Throwable error) {
