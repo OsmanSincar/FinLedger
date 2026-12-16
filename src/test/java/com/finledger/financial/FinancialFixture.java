@@ -94,6 +94,15 @@ abstract class FinancialFixture {
         config.setConnectionTimeout(5000);
         pool = new HikariDataSource(config);
         sql = new JdbcTemplate(pool);
+        assertThat(count("""
+                select count(*) from pg_proc where pronamespace='ledger'::regnamespace
+                 and proname in ('post_financial_transaction','post_reversal_transaction') and prosecdef
+                """)).as("Both financial posting functions are required").isEqualTo(2);
+        assertThat(count("""
+                select count(*) from pg_tables where schemaname='ledger' and tablename in
+                ('users','accounts','currencies','financial_transactions','ledger_entries',
+                 'idempotency_keys','audit_logs','reconciliation_runs')
+                """)).as("All eight financial tables are required").isEqualTo(8);
         var access = new FinancialAccess(sql, Optional.of(identity::get));
         var audit = new FinancialAudit(sql, metrics);
         var work = new FinancialWork(sql, access, audit, metrics);

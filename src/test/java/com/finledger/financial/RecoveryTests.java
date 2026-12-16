@@ -1,8 +1,6 @@
 package com.finledger.financial;
 
-import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
 
@@ -17,9 +15,67 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RecoveryTests extends FinancialFixture {
+
+    @Test
+    void retryBudgetStopsAtThreeAttempts() {
+        fund(a,"100");
+        owner.execute("create sequence ledger.retry_count");
+        owner.execute("""
+                create function ledger.block_posting() returns trigger language plpgsql as $$
+                begin
+                    perform nextval('ledger.retry_count');
+                    raise exception 'Unavailable' using errcode = '55P03';
+                end $$
+                """);
+        owner.execute("""
+                create trigger block before insert on ledger.ledger_entries
+                for each row execute function ledger.block_posting()
+                """);
+        assertThat(transfer(u1,"blocked",a,b,"10").status()).isEqualTo(503);
+        assertThat(owner.queryForObject("select last_value from retry_count",Long.class)).isEqualTo(3);
+        assertThat(count("select count(*) from idempotency_keys where idempotency_key='blocked'")).isZero();
+        assertThat(count("select count(*) from audit_logs where event_type='REQUEST_FAILURE'")).isOne();
+        balance(a,"100");
+        balance(b,"0");
+    }
+
+    @Test
+    void missingIdentityFailsClosed() {
+        fund(a,"50");
+        identity.remove();
+        var before = snapshot();
+        assertThat(post.transfer("anonymous",a,b,usd("10"),null).status()).isEqualTo(403);
+        assertThatThrownBy(() -> accounts.history(a,10,0)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(reconciliation::run).isInstanceOf(AccessDeniedException.class);
+        assertThat(snapshot()).isEqualTo(before);
+        identity.set(u1);
+        assertThatThrownBy(() -> accounts.changeState(b, AccountService.State.FROZEN))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(count("select count(*) from accounts where status='FROZEN'")).isZero();
+    }
+
+    @Test
+    void supportedCurrenciesAndScopeIsolation() {
+        for (String currency : List.of("TRY","USD","EUR")) {
+            var source = account(u1,currency);
+            var destination = account(u2,currency);
+            identity.set(admin);
+            var amount = Money.parse("1.20",currency);
+            assertThat(post.opening(currency,source,amount,null).status()).isEqualTo(201);
+            identity.set(u1);
+            assertThat(post.transfer(currency,source,destination,amount,null).status()).isEqualTo(201);
+            identity.set(u2);
+            assertThat(post.transfer(currency,destination,source,amount,null).status()).isEqualTo(201);
+            assertThat(count("select count(*) from idempotency_keys where idempotency_key=?",currency)).isEqualTo(3);
+            balance(source,"1.20");
+            balance(destination,"0");
+        }
+        identity.set(admin);
+        assertThat(reconciliation.run().status()).isEqualTo("MATCHED");
+    }
+
     @Test
     void ftc013FaultAfterPostingBeforeCommit() {
         fund(a,"100");

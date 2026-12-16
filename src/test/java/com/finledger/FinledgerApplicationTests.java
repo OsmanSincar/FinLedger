@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -17,6 +19,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -159,12 +162,12 @@ class FinledgerApplicationTests {
     }
 
     @Test
-    void upgradesExistingHistoryWithoutReplayingV1(@org.junit.jupiter.api.io.TempDir java.nio.file.Path legacy) throws Exception {
+    void upgradesExistingHistoryWithoutReplayingV1(@TempDir Path legacy) throws Exception {
         try (var old = database()) {
             old.start();
             // The old deployment had only V1, without financial repeatable scripts.
             String v1 = "V1__initialize_infrastructure.sql";
-            java.nio.file.Files.copy(java.nio.file.Path.of("src/main/resources/db/migration", v1), legacy.resolve(v1));
+            Files.copy(Path.of("src/main/resources/db/migration", v1), legacy.resolve(v1));
             Flyway.configure().locations("filesystem:" + legacy)
                     .dataSource(old.getJdbcUrl(), old.getUsername(), ADMIN).load().migrate();
             var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
