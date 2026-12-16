@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Priority 2 — Independent Database Security & Privilege Isolation Adversarial Suite.
- * Covers FTC-001 through FTC-008 plus unexpected-grant drift detection.
+ * Covers FTC-001 through FTC-008, runtime identity protection, exact allowlist, and drift remediation.
  */
 class FinancialSecurityAdversarialTests {
     private static FinancialQaHarness harness;
@@ -53,40 +53,80 @@ class FinancialSecurityAdversarialTests {
                 }
             }
 
-            // PostgreSQL emits a warning (no-op) rather than an error for GRANT without GRANT OPTION;
-            // verify that executing it grants zero CREATE privilege on schema ledger.
             sql.execute("GRANT CREATE ON SCHEMA ledger TO ledger_runtime");
             try (var rs = sql.executeQuery("SELECT has_schema_privilege('ledger_runtime', 'ledger', 'CREATE')")) {
                 assertThat(rs.next()).isTrue();
-                assertThat(rs.getBoolean(1)).as("GRANT must not escalate CREATE privilege").isFalse();
+                assertThat(rs.getBoolean(1)).isFalse();
             }
         }
     }
 
     @Test
     @Ftc(id = "QA-SEC-DRIFT", priority = "P2-SECURITY", severity = "HIGH")
-    void qa_detectsUnexpectedManuallyIntroducedRuntimeGrants() throws Exception {
+    void qa_exactRuntimeAllowlistAndDriftRemediationViaFlywayMigration() throws Exception {
+        harness.assertFinancialSchemaReady();
+
+        // Exact allowlist verification on clean migrated DB
+        assertThat(harness.findUnexpectedRuntimeTableGrants(FinancialQaHarness.APPROVED_RUNTIME_TABLE_GRANTS))
+                .isEmpty();
+
+        // Introduce manual privilege drift on an existing table and a probe table
         try (var migrator = harness.migratorConnection();
              var sql = migrator.createStatement()) {
+            sql.execute("GRANT DELETE ON ledger.audit_logs TO ledger_runtime");
             sql.execute("CREATE TABLE ledger.drift_probe (id integer PRIMARY KEY)");
             sql.execute("GRANT SELECT ON ledger.drift_probe TO ledger_runtime");
         }
         try {
-            Set<String> unexpected = harness.findUnexpectedRuntimeTableGrants(Set.of());
-            assertThat(unexpected).contains("drift_probe:SELECT");
+            Set<String> unexpected = harness.findUnexpectedRuntimeTableGrants(
+                    FinancialQaHarness.APPROVED_RUNTIME_TABLE_GRANTS);
+            assertThat(unexpected).contains("audit_logs:DELETE", "drift_probe:SELECT");
+
+            // Re-running Flyway migration must remediate drift even without editing R__grant_ledger_runtime_privileges.sql
+            harness.migrate();
+            assertThat(harness.findUnexpectedRuntimeTableGrants(FinancialQaHarness.APPROVED_RUNTIME_TABLE_GRANTS))
+                    .isEmpty();
         } finally {
             try (var migrator = harness.migratorConnection();
                  var sql = migrator.createStatement()) {
                 sql.execute("DROP TABLE IF EXISTS ledger.drift_probe");
             }
         }
-        assertThat(harness.findUnexpectedRuntimeTableGrants(Set.of())).isEmpty();
+    }
+
+    @Test
+    @Ftc(id = "QA-SEC-IDENTITY", priority = "P2-SECURITY", severity = "CRITICAL")
+    void qa_runtimeCannotMintAdminOrAuditorOrEscalateExistingUserRole() throws Exception {
+        harness.assertFinancialSchemaReady();
+
+        UUID customerId = harness.seedUser("sec-cust-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+
+        try (var runtime = harness.runtimeConnection();
+             var sql = runtime.createStatement()) {
+            for (String op : new String[]{
+                    "INSERT INTO ledger.users (email, full_name, password_hash, role, status) "
+                            + "VALUES ('rogue-admin-" + UUID.randomUUID() + "@qa.local', 'Rogue', 'hash', 'ADMIN', 'ACTIVE')",
+                    "INSERT INTO ledger.users (email, full_name, password_hash, role, status) "
+                            + "VALUES ('rogue-aud-" + UUID.randomUUID() + "@qa.local', 'Rogue', 'hash', 'AUDITOR', 'ACTIVE')",
+                    "UPDATE ledger.users SET role = 'ADMIN' WHERE id = '" + customerId + "'",
+                    "UPDATE ledger.users SET status = 'SUSPENDED' WHERE id = '" + customerId + "'",
+                    "UPDATE ledger.users SET password_hash = 'hijacked' WHERE id = '" + customerId + "'"
+            }) {
+                runtime.setAutoCommit(false);
+                try {
+                    var ex = assertThrows(SQLException.class, () -> sql.execute(op));
+                    assertThat(ex.getSQLState()).as("Expected 42501 for: %s", op).isEqualTo("42501");
+                } finally {
+                    runtime.rollback();
+                }
+            }
+        }
     }
 
     @Test
     @Ftc(id = "FTC-001", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc001_securityDefinerSearchPathPgTempOrderingAndPublicRevocation() throws Exception {
-        harness.assumePostingFunctionsReady();
+        harness.assertPostingFunctionsReady();
 
         try (var conn = harness.migratorConnection();
              var ps = conn.prepareStatement("""
@@ -118,19 +158,32 @@ class FinancialSecurityAdversarialTests {
                             assertThat(entry).startsWith("search_path=");
                             assertThat(entry).contains("pg_catalog");
                             assertThat(entry).contains("ledger");
-                            if (entry.contains("pg_temp")) {
-                                assertThat(entry).endsWith("pg_temp");
-                            }
+                            assertThat(entry).endsWith("pg_temp");
                         });
             }
             assertThat(inspected).isEqualTo(2);
+        }
+
+        // Private helper apply_posting must NOT be executable by ledger_runtime or PUBLIC
+        try (var conn = harness.migratorConnection();
+             var ps = conn.prepareStatement("""
+                     SELECT has_function_privilege('public', p.oid, 'EXECUTE'),
+                            has_function_privilege('ledger_runtime', p.oid, 'EXECUTE')
+                     FROM pg_proc p
+                     JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname = 'ledger' AND p.proname = 'apply_posting'
+                     """);
+             var rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getBoolean(1)).isFalse();
+            assertThat(rs.getBoolean(2)).isFalse();
         }
     }
 
     @Test
     @Ftc(id = "FTC-002", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc002_immutableTablesRejectUpdateDeleteTruncateUnderRuntimeAndMigrator() throws Exception {
-        harness.assumeFinancialSchemaReady();
+        harness.assertFinancialSchemaReady();
 
         try (var runtime = harness.runtimeConnection();
              var sql = runtime.createStatement()) {
@@ -154,12 +207,13 @@ class FinancialSecurityAdversarialTests {
             }
         }
 
+        // Owner/migrator defense-in-depth: TRUNCATE CASCADE bypasses FK check to reach BEFORE TRUNCATE trigger (23001)
         try (var migrator = harness.migratorConnection();
              var sql = migrator.createStatement()) {
             for (String op : new String[]{
-                    "TRUNCATE ledger.ledger_entries",
-                    "TRUNCATE ledger.audit_logs",
-                    "TRUNCATE ledger.financial_transactions"
+                    "TRUNCATE ledger.ledger_entries CASCADE",
+                    "TRUNCATE ledger.audit_logs CASCADE",
+                    "TRUNCATE ledger.financial_transactions CASCADE"
             }) {
                 migrator.setAutoCommit(false);
                 try {
@@ -175,7 +229,7 @@ class FinancialSecurityAdversarialTests {
     @Test
     @Ftc(id = "FTC-003", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc003_runtimeCannotDirectlyUpdateBalanceOrInsertLedgerEntries() throws Exception {
-        harness.assumeFinancialSchemaReady();
+        harness.assertFinancialSchemaReady();
 
         UUID u1 = harness.seedUser("ftc003-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
         UUID acct = harness.seedCustomerAccount(u1, "USD", new BigDecimal("100.00"));
@@ -206,7 +260,7 @@ class FinancialSecurityAdversarialTests {
     @Test
     @Ftc(id = "FTC-004", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc004_runtimeCannotCreateAccountWithNonZeroInitialBalance() throws Exception {
-        harness.assumeFinancialSchemaReady();
+        harness.assertFinancialSchemaReady();
 
         UUID u1 = harness.seedUser("ftc004-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
 
@@ -236,7 +290,7 @@ class FinancialSecurityAdversarialTests {
     @Test
     @Ftc(id = "FTC-005", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc005_runtimeCannotModifyAccountCurrencyCategoryOwnershipOrNegativePolicy() throws Exception {
-        harness.assumeFinancialSchemaReady();
+        harness.assertFinancialSchemaReady();
 
         UUID u1 = harness.seedUser("ftc005-a-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
         UUID u2 = harness.seedUser("ftc005-b-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
@@ -260,7 +314,6 @@ class FinancialSecurityAdversarialTests {
                     runtime.rollback();
                 }
             }
-            // Control check: approved status update succeeds
             assertThat(sql.executeUpdate("UPDATE ledger.accounts SET status = 'FROZEN', version = version + 1 WHERE id = '" + acct + "'"))
                     .isEqualTo(1);
         }
@@ -269,21 +322,17 @@ class FinancialSecurityAdversarialTests {
     @Test
     @Ftc(id = "FTC-006", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc006_runtimeCannotModifyOrDeleteCommittedIdempotencyKeys() throws Exception {
-        harness.assumeFinancialSchemaReady();
+        harness.assertPostingFunctionsReady();
 
-        UUID u1 = harness.seedUser("ftc006-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+        UUID u1 = harness.seedUser("ftc006-a-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+        UUID u2 = harness.seedUser("ftc006-b-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+        UUID a = harness.seedCustomerAccount(u1, "USD", new BigDecimal("100.00"));
+        UUID b = harness.seedCustomerAccount(u2, "USD", BigDecimal.ZERO);
         String key = "K-LOCKED-" + UUID.randomUUID();
 
-        try (var migrator = harness.migratorConnection();
-             var ps = migrator.prepareStatement("""
-                     INSERT INTO ledger.idempotency_keys
-                         (scope_user_id, operation_type, idempotency_key, request_hash, status, response_status_code, response_body)
-                     VALUES (?, 'TRANSFER', ?, repeat('a', 64), 'COMPLETED', 201, '{"ok":true}'::jsonb)
-                     """)) {
-            ps.setObject(1, u1);
-            ps.setString(2, key);
-            ps.executeUpdate();
-        }
+        // Create a real COMPLETED idempotency key linked to a real POSTED transaction
+        String res = harness.postFinancialTransaction(u1, key, "TRANSFER", a, b, "USD", new BigDecimal("10.00"), "lock");
+        assertThat(res).contains("\"status\": 201");
 
         try (var runtime = harness.runtimeConnection();
              var sql = runtime.createStatement()) {
@@ -306,19 +355,56 @@ class FinancialSecurityAdversarialTests {
     @Test
     @Ftc(id = "FTC-008", priority = "P2-SECURITY", severity = "CRITICAL")
     void ftc008_directPostingFunctionRejectsMalformedAndUnauthorizedParameters() throws Exception {
-        harness.assumePostingFunctionsReady();
+        harness.assertPostingFunctionsReady();
 
-        // Actual invocation will bind to Codex's exact committed parameter signature once TASK-002B lands.
-        try (var conn = harness.migratorConnection();
-             var ps = conn.prepareStatement("""
-                     SELECT pg_get_function_identity_arguments(p.oid)
-                     FROM pg_proc p
-                     JOIN pg_namespace n ON n.oid = p.pronamespace
-                     WHERE n.nspname = 'ledger' AND p.proname = 'post_financial_transaction'
-                     """);
-             var rs = ps.executeQuery()) {
-            assertThat(rs.next()).isTrue();
-            assertThat(rs.getString(1)).isNotBlank();
+        UUID u1 = harness.seedUser("ftc008-a-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+        UUID u2 = harness.seedUser("ftc008-b-" + UUID.randomUUID() + "@qa.local", "CUSTOMER");
+        UUID a = harness.seedCustomerAccount(u1, "USD", new BigDecimal("100.00"));
+        UUID b = harness.seedCustomerAccount(u2, "USD", new BigDecimal("100.00"));
+        UUID cEur = harness.seedCustomerAccount(u2, "EUR", new BigDecimal("100.00"));
+        UUID reserveUsd = harness.systemReserveAccount("USD");
+
+        // 1. Cross-user debit (U1 trying to debit U2's account B) -> 42501
+        var crossUser = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-1", "TRANSFER", b, a, "USD", new BigDecimal("10.00"), ""));
+        assertThat(crossUser.getSQLState()).isEqualTo("42501");
+
+        // 2. Self-transfer -> 22023
+        var selfTx = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-2", "TRANSFER", a, a, "USD", new BigDecimal("10.00"), ""));
+        assertThat(selfTx.getSQLState()).isEqualTo("22023");
+
+        // 3. Cross-currency transfer -> 22023
+        var crossCcy = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-3", "TRANSFER", a, cEur, "USD", new BigDecimal("10.00"), ""));
+        assertThat(crossCcy.getSQLState()).isEqualTo("22023");
+
+        // 4. Customer attempting ADMIN operation (OPENING_FUNDING) -> 42501
+        var custAdmin = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-4", "OPENING_FUNDING", reserveUsd, a, "USD", new BigDecimal("10.00"), ""));
+        assertThat(custAdmin.getSQLState()).isEqualTo("42501");
+
+        // 5. Negative amount & excess precision -> 22023
+        var negAmt = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-5", "TRANSFER", a, b, "USD", new BigDecimal("-5.00"), ""));
+        assertThat(negAmt.getSQLState()).isEqualTo("22023");
+
+        var excessScale = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-6", "TRANSFER", a, b, "USD", new BigDecimal("10.126"), ""));
+        assertThat(excessScale.getSQLState()).isEqualTo("22023");
+
+        // 6. Suspended user cannot replay a previously completed idempotency key (DB-level FTC-022 check)
+        String ok = harness.postFinancialTransaction(u1, "K-008-REPLAY", "TRANSFER", a, b, "USD", new BigDecimal("5.00"), "ok");
+        assertThat(ok).contains("\"status\": 201");
+        try (var migrator = harness.migratorConnection();
+             var sql = migrator.createStatement()) {
+            sql.execute("UPDATE ledger.users SET status = 'SUSPENDED' WHERE id = '" + u1 + "'");
         }
+        var suspendedReplay = assertThrows(SQLException.class, () ->
+                harness.postFinancialTransaction(u1, "K-008-REPLAY", "TRANSFER", a, b, "USD", new BigDecimal("5.00"), "ok"));
+        assertThat(suspendedReplay.getSQLState()).isEqualTo("42501");
+
+        assertThat(harness.queryBalance(a)).isEqualByComparingTo("95.00");
+        assertThat(harness.queryBalance(b)).isEqualByComparingTo("105.00");
     }
 }

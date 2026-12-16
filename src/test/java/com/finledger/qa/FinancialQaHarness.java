@@ -1,14 +1,16 @@
 package com.finledger.qa;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -26,15 +28,25 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.MountableFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Independent PostgreSQL 17 adversarial QA harness.
- * Never touches development databases or volumes; uses isolated ephemeral containers
- * and separate finledger (admin), ledger_migrator, and ledger_runtime connections.
+ * Uses isolated ephemeral containers and separate finledger (admin), ledger_migrator,
+ * and ledger_runtime connections. Never modifies development databases or volumes.
  */
 public final class FinancialQaHarness implements AutoCloseable {
     private static final String SCHEMA = "ledger";
+
+    public static final Set<String> APPROVED_RUNTIME_TABLE_GRANTS = Set.of(
+            "users:SELECT", "users:INSERT", "users:UPDATE",
+            "accounts:SELECT", "accounts:INSERT",
+            "currencies:SELECT",
+            "ledger_entries:SELECT",
+            "financial_transactions:SELECT",
+            "audit_logs:SELECT", "audit_logs:INSERT",
+            "idempotency_keys:SELECT", "idempotency_keys:INSERT",
+            "reconciliation_runs:SELECT", "reconciliation_runs:INSERT", "reconciliation_runs:UPDATE"
+    );
 
     private final String adminPassword = UUID.randomUUID().toString();
     private final String migratorPassword = UUID.randomUUID().toString();
@@ -97,9 +109,9 @@ public final class FinancialQaHarness implements AutoCloseable {
     }
 
     /**
-     * Checks whether the TASK-002B financial schema tables exist in the ledger schema.
+     * Mandatory assertion replacing soft assumptions: all 8 financial tables must exist.
      */
-    public boolean hasFinancialSchema() throws SQLException {
+    public void assertFinancialSchemaReady() throws SQLException {
         try (var conn = migratorConnection();
              var ps = conn.prepareStatement("""
                      SELECT COUNT(*) FROM pg_class c
@@ -114,14 +126,17 @@ public final class FinancialQaHarness implements AutoCloseable {
                      """);
              var rs = ps.executeQuery()) {
             rs.next();
-            return rs.getInt(1) == 8;
+            assertThat(rs.getInt(1))
+                    .as("All 8 financial tables must exist in schema 'ledger'")
+                    .isEqualTo(8);
         }
     }
 
     /**
-     * Checks whether the TASK-002B SECURITY DEFINER posting functions exist in the ledger schema.
+     * Mandatory assertion replacing soft assumptions: both SECURITY DEFINER posting functions must exist.
      */
-    public boolean hasPostingFunctions() throws SQLException {
+    public void assertPostingFunctionsReady() throws SQLException {
+        assertFinancialSchemaReady();
         try (var conn = migratorConnection();
              var ps = conn.prepareStatement("""
                      SELECT COUNT(DISTINCT p.proname) FROM pg_proc p
@@ -131,19 +146,10 @@ public final class FinancialQaHarness implements AutoCloseable {
                      """);
              var rs = ps.executeQuery()) {
             rs.next();
-            return rs.getInt(1) == 2;
+            assertThat(rs.getInt(1))
+                    .as("Both SECURITY DEFINER posting functions must exist in schema 'ledger'")
+                    .isEqualTo(2);
         }
-    }
-
-    public void assumeFinancialSchemaReady() throws SQLException {
-        assumeTrue(hasFinancialSchema(),
-                "PENDING_FINANCIAL_CORE: awaiting TASK-002B financial schema migrations in schema 'ledger'");
-    }
-
-    public void assumePostingFunctionsReady() throws SQLException {
-        assumeFinancialSchemaReady();
-        assumeTrue(hasPostingFunctions(),
-                "PENDING_FINANCIAL_CORE: awaiting TASK-002B SECURITY DEFINER posting functions in schema 'ledger'");
     }
 
     @FunctionalInterface
@@ -153,7 +159,6 @@ public final class FinancialQaHarness implements AutoCloseable {
 
     /**
      * Executes work inside a real JDBC transaction and invokes an actual PostgreSQL COMMIT.
-     * Required for deferred constraint trigger tests so commit-time enforcement is genuinely verified.
      */
     public void executeInRealCommit(Connection conn, SqlWork work) throws SQLException {
         boolean previousAutoCommit = conn.getAutoCommit();
@@ -178,8 +183,7 @@ public final class FinancialQaHarness implements AutoCloseable {
     }
 
     /**
-     * Runs N tasks simultaneously using a CyclicBarrier (deterministic start) and CountDownLatch (completion).
-     * Never uses Thread.sleep for synchronization.
+     * Runs N tasks simultaneously using CyclicBarrier (deterministic start) and CountDownLatch (completion).
      */
     public static <T> List<T> runConcurrently(int threads, int timeoutSeconds, IntFunction<Callable<T>> taskFactory)
             throws Exception {
@@ -201,7 +205,7 @@ public final class FinancialQaHarness implements AutoCloseable {
             }
             boolean completed = doneLatch.await(timeoutSeconds, TimeUnit.SECONDS);
             assertThat(completed)
-                    .as("Concurrent tasks did not finish within %ds (possible deadlock or pool starvation)", timeoutSeconds)
+                    .as("Concurrent tasks did not finish within %ds (possible deadlock or starvation)", timeoutSeconds)
                     .isTrue();
             List<T> results = new ArrayList<>(threads);
             for (Future<T> future : futures) {
@@ -213,10 +217,6 @@ public final class FinancialQaHarness implements AutoCloseable {
         }
     }
 
-    /**
-     * Queries PostgreSQL catalog for any table privileges granted to ledger_runtime in schema ledger
-     * outside the approved allowlist (each entry formatted as "table_name:PRIVILEGE").
-     */
     public Set<String> findUnexpectedRuntimeTableGrants(Set<String> approvedTableGrants) throws SQLException {
         Set<String> unexpected = new HashSet<>();
         try (var conn = migratorConnection();
@@ -235,6 +235,123 @@ public final class FinancialQaHarness implements AutoCloseable {
             }
         }
         return unexpected;
+    }
+
+    public static String sha256Hex(String canonical) {
+        try {
+            return HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    public UUID systemReserveAccount(String currency) throws SQLException {
+        try (var conn = migratorConnection();
+             var ps = conn.prepareStatement(
+                     "SELECT id FROM ledger.accounts WHERE account_type = 'SYSTEM_RESERVE' AND currency_code = ?")) {
+            ps.setString(1, currency);
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next()).as("SYSTEM_RESERVE for %s must exist", currency).isTrue();
+                return rs.getObject(1, UUID.class);
+            }
+        }
+    }
+
+    public String postFinancialTransaction(
+            UUID actor, String key, String operation, UUID sourceId, UUID destId,
+            String currency, BigDecimal amount, String memo) throws SQLException {
+        String normalizedMemo = memo == null ? "" : memo.strip();
+        String canonicalAmount = amount.stripTrailingZeros().scale() <= 2
+                ? amount.setScale(2, RoundingMode.UNNECESSARY).toPlainString()
+                : amount.toPlainString();
+        String hash = sha256Hex(operation + "|" + sourceId + "|" + destId + "|" + currency
+                + "|" + canonicalAmount + "|" + normalizedMemo);
+        String ref = "QA-" + UUID.randomUUID();
+        try (var runtime = runtimeConnection();
+             var ps = runtime.prepareStatement(
+                     "SELECT ledger.post_financial_transaction(?,?,?,?,?,?,?,?,?,?,?,NULL)::text")) {
+            ps.setObject(1, actor);
+            ps.setString(2, key);
+            ps.setString(3, hash);
+            ps.setString(4, ref);
+            ps.setString(5, operation);
+            ps.setObject(6, sourceId);
+            ps.setObject(7, destId);
+            ps.setString(8, currency);
+            ps.setBigDecimal(9, amount);
+            ps.setString(10, normalizedMemo);
+            ps.setString(11, "QA-TRACE");
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getString(1);
+            }
+        }
+    }
+
+    public String postReversalTransaction(UUID adminId, String key, UUID originalTxId, String memo) throws SQLException {
+        String normalizedMemo = memo == null ? "" : memo.strip();
+        String hash = sha256Hex("REVERSAL|" + originalTxId + "|" + normalizedMemo);
+        String ref = "QA-REV-" + UUID.randomUUID();
+        try (var runtime = runtimeConnection();
+             var ps = runtime.prepareStatement(
+                     "SELECT ledger.post_reversal_transaction(?,?,?,?,?,?,?,NULL)::text")) {
+            ps.setObject(1, adminId);
+            ps.setString(2, key);
+            ps.setString(3, hash);
+            ps.setString(4, ref);
+            ps.setObject(5, originalTxId);
+            ps.setString(6, normalizedMemo);
+            ps.setString(7, "QA-TRACE");
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getString(1);
+            }
+        }
+    }
+
+    public UUID seedUser(String email, String role) throws SQLException {
+        UUID id = UUID.randomUUID();
+        try (var conn = migratorConnection();
+             var ps = conn.prepareStatement("""
+                     INSERT INTO ledger.users (id, email, full_name, password_hash, role, status)
+                     VALUES (?, ?, 'QA User', '$2a$10$placeholderhashforqafixtureonly000000000000000000000', ?, 'ACTIVE')
+                     """)) {
+            ps.setObject(1, id);
+            ps.setString(2, email);
+            ps.setString(3, role);
+            ps.executeUpdate();
+        }
+        return id;
+    }
+
+    /**
+     * Opens a customer account at 0.00 (conforming to guard_account opening invariant)
+     * and funds it via OPENING_FUNDING when initialBalance > 0.
+     */
+    public UUID seedCustomerAccount(UUID userId, String currency, BigDecimal initialBalance) throws SQLException {
+        UUID id = UUID.randomUUID();
+        try (var conn = migratorConnection();
+             var ps = conn.prepareStatement("""
+                     INSERT INTO ledger.accounts
+                         (id, account_number, user_id, account_category, account_type,
+                          normal_balance, currency_code, balance, allow_negative_balance, status)
+                     VALUES (?, ?, ?, 'LIABILITY', 'CUSTOMER_CHECKING', 'CREDIT', ?, 0.00, FALSE, 'ACTIVE')
+                     """)) {
+            ps.setObject(1, id);
+            ps.setString(2, "QA-" + currency + "-" + id.toString().substring(0, 8));
+            ps.setObject(3, userId);
+            ps.setString(4, currency);
+            ps.executeUpdate();
+        }
+        if (initialBalance.compareTo(BigDecimal.ZERO) > 0) {
+            UUID admin = seedUser("admin-seed-" + UUID.randomUUID() + "@qa.local", "ADMIN");
+            UUID reserve = systemReserveAccount(currency);
+            String json = postFinancialTransaction(
+                    admin, "SEED-" + id, "OPENING_FUNDING", reserve, id, currency, initialBalance, "qa-seed");
+            assertThat(json).contains("\"status\": 201");
+        }
+        return id;
     }
 
     public BigDecimal queryBalance(UUID accountId) throws SQLException {
@@ -276,40 +393,6 @@ public final class FinancialQaHarness implements AutoCloseable {
                 return rs.getInt(1);
             }
         }
-    }
-
-    public UUID seedUser(String email, String role) throws SQLException {
-        UUID id = UUID.randomUUID();
-        try (var conn = migratorConnection();
-             var ps = conn.prepareStatement("""
-                     INSERT INTO ledger.users (id, email, full_name, password_hash, role, status)
-                     VALUES (?, ?, 'QA User', '$2a$10$placeholderhashforqafixtureonly000000000000000000000', ?, 'ACTIVE')
-                     """)) {
-            ps.setObject(1, id);
-            ps.setString(2, email);
-            ps.setString(3, role);
-            ps.executeUpdate();
-        }
-        return id;
-    }
-
-    public UUID seedCustomerAccount(UUID userId, String currency, BigDecimal initialBalance) throws SQLException {
-        UUID id = UUID.randomUUID();
-        try (var conn = migratorConnection();
-             var ps = conn.prepareStatement("""
-                     INSERT INTO ledger.accounts
-                         (id, account_number, user_id, account_category, account_type,
-                          normal_balance, currency_code, balance, allow_negative_balance, status)
-                     VALUES (?, ?, ?, 'LIABILITY', 'CUSTOMER_CHECKING', 'CREDIT', ?, ?, FALSE, 'ACTIVE')
-                     """)) {
-            ps.setObject(1, id);
-            ps.setString(2, "QA-" + currency + "-" + id.toString().substring(0, 8));
-            ps.setObject(3, userId);
-            ps.setString(4, currency);
-            ps.setBigDecimal(5, initialBalance);
-            ps.executeUpdate();
-        }
-        return id;
     }
 
     public void corruptAccountBalanceAsMigrator(UUID accountId, BigDecimal corruptedBalance) throws SQLException {
