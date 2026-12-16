@@ -23,6 +23,16 @@ public final class SanitizedSecurityErrorWriter {
         write(response, HttpStatus.FORBIDDEN, "{\"error\":\"forbidden\",\"message\":\"Access denied\"}");
     }
 
+    public static void writeFinancialUnauthorized(HttpServletResponse response) throws IOException {
+        write(response, HttpStatus.UNAUTHORIZED,
+                "{\"code\":\"AUTHENTICATION_REQUIRED\",\"message\":\"Authentication is required.\",\"transactionId\":null}");
+    }
+
+    public static void writeFinancialForbidden(HttpServletResponse response) throws IOException {
+        write(response, HttpStatus.FORBIDDEN,
+                "{\"code\":\"FORBIDDEN\",\"message\":\"This operation is forbidden.\",\"transactionId\":null}");
+    }
+
     private static void write(HttpServletResponse response, HttpStatus status, String body) throws IOException {
         if (response.isCommitted()) {
             return;

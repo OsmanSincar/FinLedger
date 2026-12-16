@@ -246,13 +246,6 @@ class FinancialConcurrencyAdversarialTests {
     }
 
     @Test
-    @Disabled("PENDING_JWT: awaiting stateless JWT + HTTP financial endpoints integration (TASK-003B); DB-layer suspended-user replay denial is verified in FTC-008")
-    @Ftc(id = "FTC-022", priority = "P3-CONCURRENCY", severity = "CRITICAL")
-    void ftc022_cachedIdempotencyReplayRequiresActiveAuthorization() {
-        // Pending TASK-003B JWT + HTTP financial controller integration.
-    }
-
-    @Test
     @Ftc(id = "FTC-023", priority = "P3-CONCURRENCY", severity = "CRITICAL")
     void ftc023_concurrentDuplicateReversalsAllowAtMostOneReversal() throws Exception {
         harness.assertPostingFunctionsReady();
@@ -288,12 +281,5 @@ class FinancialConcurrencyAdversarialTests {
         assertThat(harness.queryBalance(b)).isEqualByComparingTo("0.00");
         assertThat(harness.queryLedgerSum(a)).isEqualByComparingTo("100.00");
         assertThat(harness.queryLedgerSum(b)).isEqualByComparingTo("0.00");
-    }
-
-    @Test
-    @Disabled("PENDING_JWT: awaiting stateless JWT + HTTP financial endpoints for HTTP 403/201 pool saturation burst (TASK-003B); service-layer pool burst is verified in RecoveryTests")
-    @Ftc(id = "FTC-025", priority = "P3-CONCURRENCY", severity = "HIGH")
-    void ftc025_auditLoggingUnderConnectionPoolSaturationHasZeroSelfDeadlocks() {
-        // Pending TASK-003B JWT + HTTP financial controller integration.
     }
 }
