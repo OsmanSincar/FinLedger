@@ -239,4 +239,109 @@ class FinledgerApplicationTests {
         }
         assertHealth(200, "UP");
     }
+
+    @Test
+    void repeatedProvisioningPreservesApprovedRuntimeGrantsAndProtectsFlywayHistory() throws Exception {
+        try (var isolated = database()) {
+            isolated.start();
+            provision(isolated);
+            DatabaseMigration.run(isolated.getJdbcUrl(), MIGRATION);
+
+            try (var migrator = DriverManager.getConnection(isolated.getJdbcUrl(), "ledger_migrator", MIGRATION);
+                 var sql = migrator.createStatement()) {
+                sql.execute("CREATE TABLE ledger.grant_probe (id integer PRIMARY KEY, amount numeric(19,2) NOT NULL, status text NOT NULL)");
+                sql.execute("INSERT INTO ledger.grant_probe (id, amount, status) VALUES (1, 100.00, 'ACTIVE')");
+                sql.execute("CREATE TABLE ledger.ungranted_probe (id integer PRIMARY KEY)");
+                sql.execute("""
+                        CREATE FUNCTION ledger.grant_probe_fn() RETURNS integer
+                        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, ledger, pg_temp
+                        AS $$ SELECT count(*)::integer FROM ledger.grant_probe $$
+                        """);
+                sql.execute("GRANT SELECT ON ledger.grant_probe TO ledger_runtime");
+                sql.execute("GRANT UPDATE (status) ON ledger.grant_probe TO ledger_runtime");
+                sql.execute("GRANT EXECUTE ON FUNCTION ledger.grant_probe_fn() TO ledger_runtime");
+            }
+
+            // Re-run provisioning (simulating password rotation / existing-volume reprovision)
+            provision(isolated);
+
+            try (var runtime = DriverManager.getConnection(isolated.getJdbcUrl(), "ledger_runtime", RUNTIME);
+                 var sql = runtime.createStatement()) {
+                // Approved table, column, and function grants MUST survive repeated provisioning
+                try (var rs = sql.executeQuery("SELECT amount, status FROM ledger.grant_probe WHERE id = 1")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getBigDecimal("amount")).isEqualByComparingTo("100.00");
+                    assertThat(rs.getString("status")).isEqualTo("ACTIVE");
+                }
+                assertThat(sql.executeUpdate("UPDATE ledger.grant_probe SET status = 'FROZEN' WHERE id = 1")).isEqualTo(1);
+                try (var rs = sql.executeQuery("SELECT ledger.grant_probe_fn()")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isEqualTo(1);
+                }
+
+                // PUBLIC restrictions must remain enforced
+                try (var rs = sql.executeQuery("""
+                        SELECT NOT has_table_privilege('public', 'ledger.grant_probe', 'SELECT')
+                           AND NOT has_function_privilege('public', 'ledger.grant_probe_fn()', 'EXECUTE')
+                        """)) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getBoolean(1)).isTrue();
+                }
+
+                // Unapproved operations and Flyway history MUST remain denied (42501)
+                for (String deniedOp : new String[]{
+                        "UPDATE ledger.grant_probe SET amount = 999.00 WHERE id = 1",
+                        "INSERT INTO ledger.grant_probe (id, amount, status) VALUES (2, 50.00, 'ACTIVE')",
+                        "DELETE FROM ledger.grant_probe WHERE id = 1",
+                        "TRUNCATE ledger.grant_probe",
+                        "SELECT * FROM ledger.ungranted_probe",
+                        "SELECT * FROM ledger.flyway_schema_history"
+                }) {
+                    runtime.setAutoCommit(false);
+                    try {
+                        var ex = assertThrows(SQLException.class, () -> sql.execute(deniedOp));
+                        assertThat(ex.getSQLState()).as("Expected 42501 for: %s", deniedOp).isEqualTo("42501");
+                    } finally {
+                        runtime.rollback();
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void migrationSupportsConfigurableUrlAndComposeFallback() {
+        var before = migration(DB);
+        DatabaseMigration.runFromEnvironment(Map.of(
+                "MIGRATION_DB_URL", DB.getJdbcUrl(),
+                "MIGRATION_PASSWORD", MIGRATION)::get);
+        assertThat(migration(DB)).isEqualTo(before);
+        assertThat(before).containsEntry("checksum", 1160129754);
+
+        assertThat(DatabaseMigration.resolveUrl(Map.of("POSTGRES_DB", "finledger")::get))
+                .isEqualTo("jdbc:postgresql://postgres:5432/finledger");
+        assertThat(DatabaseMigration.resolveUrl(Map.of(
+                "POSTGRES_DB", "finledger",
+                "MIGRATION_DB_URL", "jdbc:postgresql://127.0.0.1:5433/finledger")::get))
+                .isEqualTo("jdbc:postgresql://127.0.0.1:5433/finledger");
+    }
+
+    @Test
+    void migrationValidationRejectsMissingOrInvalidConfigWithoutLeakingSecrets() {
+        String sentinelSecret = "SuperSecretMigrationPwd99!";
+
+        var missingUrl = assertThrows(IllegalStateException.class,
+                () -> DatabaseMigration.runFromEnvironment(Map.of("MIGRATION_PASSWORD", sentinelSecret)::get));
+        assertThat(missingUrl.getMessage()).doesNotContain(sentinelSecret);
+
+        var missingPwd = assertThrows(IllegalStateException.class,
+                () -> DatabaseMigration.runFromEnvironment(Map.of("MIGRATION_DB_URL", DB.getJdbcUrl())::get));
+        assertThat(missingPwd.getMessage()).contains("MIGRATION_PASSWORD");
+
+        var invalidUrl = assertThrows(IllegalArgumentException.class,
+                () -> DatabaseMigration.runFromEnvironment(Map.of(
+                        "MIGRATION_DB_URL", "http://invalid-host/db",
+                        "MIGRATION_PASSWORD", sentinelSecret)::get));
+        assertThat(invalidUrl.getMessage()).doesNotContain(sentinelSecret);
+    }
 }

@@ -11,6 +11,7 @@ Keep a private, access-restricted `.env` at the project root. Compose reads the 
 | POSTGRES_DB | Dedicated application database. Use a simple PostgreSQL identifier. |
 | POSTGRES_USER, POSTGRES_PASSWORD | Existing cluster administrator. Use a name distinct from ledger_migrator and ledger_runtime. |
 | MIGRATION_PASSWORD | Password for ledger_migrator. Used by provisioning and the one-shot migration job. |
+| MIGRATION_DB_URL | Optional PostgreSQL JDBC URL for the `migrate` command (defaults to `jdbc:postgresql://postgres:5432/${POSTGRES_DB}` in Compose; set `jdbc:postgresql://127.0.0.1:5433/${POSTGRES_DB}` for local JAR migrations). |
 | RUNTIME_PASSWORD | Password for ledger_runtime. The web process gets only this database secret. |
 | SPRING_PROFILES_ACTIVE | Default local, container in Compose, test in the integration harness. |
 | FINLEDGER_ENVIRONMENT | Public label, development locally or container in Compose. |

@@ -52,9 +52,21 @@ GRANT CONNECT ON DATABASE :"db" TO ledger_runtime, ledger_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, ledger_runtime, ledger_migrator;
 REVOKE ALL ON SCHEMA ledger FROM PUBLIC, ledger_runtime;
 GRANT USAGE ON SCHEMA ledger TO ledger_runtime;
-REVOKE ALL ON ALL TABLES IN SCHEMA ledger FROM PUBLIC, ledger_runtime;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA ledger FROM PUBLIC, ledger_runtime;
-REVOKE ALL ON ALL ROUTINES IN SCHEMA ledger FROM PUBLIC, ledger_runtime;
+
+-- Provisioning manages infrastructure roles, schema, PUBLIC/default restrictions,
+-- and Flyway history protection. Financial migrations explicitly manage ledger_runtime
+-- grants on financial tables, columns, sequences and routines; repeated provisioning
+-- must preserve those approved runtime grants.
+REVOKE ALL ON ALL TABLES IN SCHEMA ledger FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA ledger FROM PUBLIC;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA ledger FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF to_regclass('ledger.flyway_schema_history') IS NOT NULL THEN
+        REVOKE ALL ON TABLE ledger.flyway_schema_history FROM PUBLIC, ledger_runtime;
+    END IF;
+END $$;
 
 -- Global defaults include PUBLIC EXECUTE on functions. Schema-only revocation cannot remove it.
 ALTER DEFAULT PRIVILEGES FOR ROLE ledger_migrator REVOKE ALL ON FUNCTIONS FROM PUBLIC, ledger_runtime;
