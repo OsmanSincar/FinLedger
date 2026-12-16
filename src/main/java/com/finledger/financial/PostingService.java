@@ -71,11 +71,14 @@ public class PostingService {
                 }
                 String response;
                 if (original != null) {
+                    requireResource("select exists(select from ledger.financial_transactions where id=?)", original);
                     response = jdbc.queryForObject("""
                             select ledger.post_reversal_transaction(?,?,?,?,?,?,?,null)::text
                             """, String.class, actor, key, digest("REVERSAL|" + original + "|" + memo),
                             reference, original, memo, trace);
                 } else {
+                    if (from != null && !operation.equals("TRANSFER")) requireAccount(from);
+                    if (to != null) requireAccount(to);
                     String currency = amount.currency().name();
                     UUID debit = from == null ? reserve(currency) : from;
                     UUID credit = to == null ? reserve(currency) : to;
@@ -101,6 +104,16 @@ public class PostingService {
                 case "40P01", "55P03", "57014" -> Result.rejected(503, "UNAVAILABLE");
                 default -> throw error;
             };
+        }
+    }
+
+    private void requireAccount(UUID account) {
+        requireResource("select exists(select from ledger.accounts where id=?)", account);
+    }
+
+    private void requireResource(String sql, UUID id) {
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, id))) {
+            throw new FinancialResourceException();
         }
     }
 

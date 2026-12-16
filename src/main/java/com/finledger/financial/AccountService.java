@@ -47,7 +47,10 @@ public class AccountService {
                     where id=? and user_id is not null and status <> 'CLOSED' and status <> ?
                       and (? <> 'CLOSED' or balance=0)
                     """, target.name(), account, target.name(), target.name());
-            if (rows != 1) throw new IllegalStateException("Invalid account transition");
+            if (rows != 1) {
+                requireExisting(account);
+                throw new AccountStateConflict();
+            }
             audit.record(actor, "ACCOUNT_" + target, "ACCOUNT", account, target.name(), "SUCCESS", trace);
             return null;
         });
@@ -55,6 +58,14 @@ public class AccountService {
 
     private void authorizeRead(UUID actor, UUID account) {
         if (access.role(actor).equals("CUSTOMER")) access.requireOwner(actor, account);
+        requireExisting(account);
+    }
+
+    private void requireExisting(UUID account) {
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select from ledger.accounts where id=?)", Boolean.class, account))) {
+            throw new FinancialResourceException();
+        }
     }
 
     public Money balance(UUID account) {

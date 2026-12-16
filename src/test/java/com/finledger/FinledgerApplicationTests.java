@@ -34,6 +34,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class FinledgerApplicationTests {
+    @Test
+    void financialRoutesRejectAnonymousRequestsBeforeJwtIntegration() throws Exception {
+        for (String target : java.util.List.of("/api/v1/accounts", "/api/v1/transfers",
+                "/api/v1/transactions/" + UUID.randomUUID(), "/api/v1/reconciliation/runs")) {
+            var response = request("GET", target);
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(JSON.readTree(response.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        }
+        assertThat(request("POST", "/api/v1/transfers").statusCode()).isEqualTo(401);
+    }
     private static final String ADMIN = UUID.randomUUID().toString();
     private static final String MIGRATION = UUID.randomUUID().toString();
     private static final String RUNTIME = UUID.randomUUID().toString();
