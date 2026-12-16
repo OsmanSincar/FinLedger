@@ -12,7 +12,7 @@ One Spring Boot application serves MVC and Actuator on one port. The system cont
 
 Both service roles use NOINHERIT with no memberships, superuser, role creation, database creation, replication or RLS bypass. Neither owns the database. Provisioning revokes PUBLIC database access including TEMP, closes public schema access and restricts ledger. Global and schema-specific migrator defaults withhold table, sequence and function access including default PUBLIC EXECUTE. Runtime has no Flyway history access, ownership, CREATE or TRUNCATE.
 
-The administrator runs [provision.sql](../ops/provision.sql) explicitly for fresh and existing volumes. Its transaction rejects unexpected role memberships and ownership. Reprovisioning resets both service passwords and preserves explicit financial grants. The subsequent Flyway job reapplies the allowlist and removes unauthorized grants.
+The administrator runs [provision.sql](../ops/provision.sql) explicitly for fresh and existing volumes. Its transaction rejects unexpected role memberships and ownership. Reprovisioning resets both service passwords and preserves explicit financial grants. The Flyway job reapplies the allowlist through its afterMigrate callback, including on runs with no pending scripts.
 
 ## Lifecycle
 

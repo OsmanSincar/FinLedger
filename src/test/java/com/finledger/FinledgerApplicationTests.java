@@ -40,9 +40,32 @@ class FinledgerApplicationTests {
                 "/api/v1/transactions/" + UUID.randomUUID(), "/api/v1/reconciliation/runs")) {
             var response = request("GET", target);
             assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(UUID.fromString(response.headers().firstValue("X-Correlation-Id").orElseThrow())).isNotNull();
             assertThat(JSON.readTree(response.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
         }
         assertThat(request("POST", "/api/v1/transfers").statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void prometheusRequiresDedicatedCredentials(@TempDir Path directory) throws Exception {
+        String password = UUID.randomUUID().toString();
+        Path file = Files.writeString(directory.resolve("scrape-password"), password);
+        try (var monitoring = boot("--spring.profiles.active=test,monitoring", "--server.port=0",
+                "--finledger.monitoring.password-file=" + file)) {
+            String port = monitoring.getEnvironment().getRequiredProperty("local.server.port");
+            URI uri = URI.create("http://127.0.0.1:" + port + "/actuator/prometheus");
+            var anonymous = HTTP.send(HttpRequest.newBuilder(uri).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(anonymous.statusCode()).isEqualTo(401);
+            String encoded = java.util.Base64.getEncoder().encodeToString(
+                    ("prometheus:" + password).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var scrape = HTTP.send(HttpRequest.newBuilder(uri).header("Authorization", "Basic " + encoded).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(scrape.statusCode()).isEqualTo(200);
+            assertThat(scrape.body()).contains("hikaricp_connections_active", "hikaricp_connections_max");
+            URI financial = uri.resolve("/api/v1/accounts");
+            assertThat(HTTP.send(HttpRequest.newBuilder(financial).header("Authorization", "Basic " + encoded)
+                    .GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+        }
     }
     private static final String ADMIN = UUID.randomUUID().toString();
     private static final String MIGRATION = UUID.randomUUID().toString();
@@ -84,6 +107,10 @@ class FinledgerApplicationTests {
     }
 
     private static ConfigurableApplicationContext boot() {
+        return boot("--spring.profiles.active=test", "--server.port=0");
+    }
+
+    private static ConfigurableApplicationContext boot(String... args) {
         // Keep the production role and schema. Only the disposable URL and secret change.
         return new SpringApplicationBuilder(FinledgerApplication.class)
                 .initializers(context -> context.getEnvironment().getPropertySources().addFirst(
@@ -92,7 +119,7 @@ class FinledgerApplicationTests {
                                 "RUNTIME_PASSWORD", RUNTIME,
                                 "spring.flyway.enabled", "false",
                                 "finledger.version", "test-build"))))
-                .run("--spring.profiles.active=test", "--server.port=0");
+                .run(args);
     }
 
     @AfterAll

@@ -1,5 +1,7 @@
 package com.finledger.financial;
 
+import com.finledger.observability.RequestCorrelation;
+
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -39,13 +41,15 @@ public class ReconciliationService {
     private final JdbcTemplate jdbc;
     private final FinancialAccess access;
     private final FinancialAudit audit;
+    private final FinancialWork work;
     private final TransactionTemplate snapshot;
     private final TransactionTemplate write;
 
-    ReconciliationService(JdbcTemplate jdbc, FinancialAccess access, FinancialAudit audit) {
+    ReconciliationService(JdbcTemplate jdbc, FinancialAccess access, FinancialAudit audit, FinancialWork work) {
         this.jdbc = jdbc;
         this.access = access;
         this.audit = audit;
+        this.work = work;
         var manager = new JdbcTransactionManager(jdbc.getDataSource());
         manager.setEnforceReadOnly(true);
         snapshot = new TransactionTemplate(manager);
@@ -68,9 +72,10 @@ public class ReconciliationService {
             throw new IllegalStateException("Reconciliation requires an independent snapshot");
         }
         UUID id = UUID.randomUUID();
+        String trace = RequestCorrelation.currentOrNew();
         String role = actor == null ? "SYSTEM" : access.role(actor);
         if (role.equals("CUSTOMER")) {
-            audit.afterRollback(actor, "UNAUTHORIZED_ACCESS", "DENIED", id.toString());
+            audit.afterRollback(actor, "UNAUTHORIZED_ACCESS", "DENIED", trace);
             throw new AccessDeniedException("Reconciliation denied");
         }
         OffsetDateTime started = OffsetDateTime.now(ZoneOffset.UTC);
@@ -86,9 +91,10 @@ public class ReconciliationService {
                     actor == null ? "SCHEDULED_JOB" : role + ":" + actor);
             if (report.discrepancies() > 0) {
                 audit.record(actor, "CRITICAL_RECONCILIATION_MISMATCH", "RECONCILIATION_RUN",
-                        id, "RECONCILE", "FAILURE", id.toString());
+                        id, "RECONCILE", "FAILURE", trace);
             }
         });
+        work.recordReconciliation(report.discrepancies(), trace);
         return report;
     }
 }

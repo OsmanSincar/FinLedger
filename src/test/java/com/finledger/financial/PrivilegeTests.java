@@ -178,6 +178,9 @@ class PrivilegeTests extends FinancialFixture {
         assertThat(grants()).containsExactlyInAnyOrderElementsOf(allowed);
         provision(database);
         assertThat(grants()).containsExactlyInAnyOrderElementsOf(allowed);
+        int historySize = owner.queryForObject("select count(*) from ledger.flyway_schema_history", Integer.class);
+        owner.execute("create sequence ledger.drift_sequence");
+        owner.execute("grant usage on sequence ledger.drift_sequence to ledger_runtime, public");
         owner.execute("grant update(balance) on ledger.accounts to ledger_runtime");
         owner.execute("grant delete on ledger.ledger_entries to ledger_runtime");
         owner.execute("grant execute on function ledger.apply_posting to ledger_runtime");
@@ -187,6 +190,13 @@ class PrivilegeTests extends FinancialFixture {
         assertThat(grants()).contains("accounts.balance:UPDATE");
         migrate(url);
         assertThat(grants()).containsExactlyInAnyOrderElementsOf(allowed);
+        // Reintroduce drift and rerun the same migrations immediately, with no version or timestamp changes.
+        owner.execute("grant delete on ledger.audit_logs to ledger_runtime");
+        owner.execute("grant select(email) on ledger.users to public");
+        migrate(url);
+        assertThat(grants()).containsExactlyInAnyOrderElementsOf(allowed);
+        assertThat(owner.queryForObject("select count(*) from ledger.flyway_schema_history", Integer.class))
+                .isEqualTo(historySize);
         try (var db = pool.getConnection()) {
             reject(db,"42501","update ledger.accounts set balance=999");
             reject(db,"42501","delete from ledger.ledger_entries");
@@ -194,5 +204,15 @@ class PrivilegeTests extends FinancialFixture {
         }
         fund(a,"15");
         balance(a,"15");
+    }
+
+    @Test
+    void callbackFailureFailsEvenWithNoPendingMigrations() throws Exception {
+        try (var db = DriverManager.getConnection(url,"finledger",ADMIN); var sql = db.createStatement()) {
+            sql.execute("create table ledger.foreign_owner_probe(id int)");
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> migrate(url))
+                .isInstanceOf(org.flywaydb.core.api.FlywayException.class)
+                .hasStackTraceContaining("Ledger privilege policy requires migration ownership");
     }
 }

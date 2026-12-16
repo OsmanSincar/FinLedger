@@ -2,6 +2,7 @@ package com.finledger.financial;
 
 import java.util.UUID;
 
+import com.finledger.observability.RequestCorrelation;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,8 +29,8 @@ class FinancialAudit {
         try {
             record(actor, event, "REQUEST", null, "REQUEST", outcome, trace);
         } catch (RuntimeException unavailable) {
-            LoggerFactory.getLogger(FinancialAudit.class).atError().addKeyValue("event", event)
-                    .addKeyValue("correlationId", trace).log("CRITICAL_AUDIT_PERSISTENCE_FAILURE");
+            RequestCorrelation.correlate(LoggerFactory.getLogger(FinancialAudit.class).atError(), trace)
+                    .addKeyValue("event", event).log("CRITICAL_AUDIT_PERSISTENCE_FAILURE");
             metrics.counter("financial.audit.persistence.failures").increment();
         }
     }

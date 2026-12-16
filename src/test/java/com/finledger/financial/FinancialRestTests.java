@@ -89,6 +89,17 @@ class FinancialRestTests extends FinancialFixture {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.hasMore").value(true))
                 .andExpect(jsonPath("$.items.length()").value(1));
         mvc.perform(get("/api/v1/accounts/{id}/transactions", a).param("limit","100")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/accounts/{id}/transactions", a).param("limit","0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/accounts/{id}/transactions", a).param("limit","99").param("offset","100000"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get("/api/v1/accounts/{id}/transactions", a).param("offset","100001")).andExpect(status().isBadRequest());
+        assertThat(metrics.get("financial.idempotency").tag("outcome","replay").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("financial.idempotency").tag("outcome","conflict").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("financial.operations").tags("operation","TRANSFER","outcome","insufficient_funds")
+                .counter().count()).isEqualTo(1);
+        assertThat(metrics.get("financial.transaction.duration").tags("operation","TRANSFER","outcome","success")
+                .timer().count()).isEqualTo(2);
         mvc.perform(get("/api/v1/accounts/{id}/transactions", a).param("offset","-1")).andExpect(status().isBadRequest());
         assertThat(count("select count(*) from financial_transactions where status='POSTED' and transaction_type='TRANSFER'")).isOne();
         balance(a,"40");
@@ -106,6 +117,29 @@ class FinancialRestTests extends FinancialFixture {
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder transferRequest(String key, String body) {
         return post("/api/v1/transfers").header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    @Test
+    void malformedInputsAndReconciliationPageErrors() throws Exception {
+        as(u1, "CUSTOMER");
+        for (String amount : new String[]{"0","-1","NaN","1e2","1000000000000000","0.001"}) {
+            String body = """
+                    {"sourceAccountId":"%s","destinationAccountId":"%s","money":{"amount":"%s","currency":"USD"}}
+                    """.formatted(a,b,amount);
+            mvc.perform(transferRequest("invalid", body)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+        mvc.perform(transferRequest("bad-json", "{password-or-token"))
+                .andExpect(status().isBadRequest()).andExpect(result -> assertThat(result.getResponse().getContentAsString())
+                        .doesNotContain("password-or-token", "JsonParseException"));
+        mvc.perform(get("/api/v1/transactions/not-a-uuid")).andExpect(status().isBadRequest());
+        as(admin, "ADMIN");
+        mvc.perform(get("/api/v1/reconciliation/runs").param("limit","100")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/reconciliation/runs").param("limit","99").param("offset","100000"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+        mvc.perform(get("/api/v1/reconciliation/runs/{id}", UUID.randomUUID())).andExpect(status().isNotFound());
+        mvc.perform(post("/api/v1/transactions/{id}/reversals", UUID.randomUUID()).header("Idempotency-Key","missing"))
+                .andExpect(status().isNotFound());
     }
 
     @Test

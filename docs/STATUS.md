@@ -1,4 +1,8 @@
-# TASK-002B validation on 2026-12-16
+# TASK-004A validation
+
+Maven Wrapper clean verify passed 101 of 103 discovered cases. Two independent QA cases require JWT integration and remain disabled. SEC-DEFECT-01 passed the independent drift test and the exact ACL, history and failure regressions. See the [security and monitoring guide](SECURITY_OBSERVABILITY.md).
+
+## TASK-002B validation on 2026-12-16
 
 Maven Wrapper clean verify passed 67 tests with zero failures, errors or skips on the financial branch based on 61d06cd. This includes 34 infrastructure and 33 financial cases on disposable PostgreSQL 17. The [coverage matrix](FINANCIAL_CORE.md) distinguishes service tests from pending JWT and HTTP integration. Independent QA at 7c92f78 still requires fixture alignment. No development database migration or merge was performed.
 
