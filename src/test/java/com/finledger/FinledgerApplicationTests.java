@@ -159,10 +159,14 @@ class FinledgerApplicationTests {
     }
 
     @Test
-    void upgradesExistingHistoryWithoutReplayingV1() throws Exception {
+    void upgradesExistingHistoryWithoutReplayingV1(@org.junit.jupiter.api.io.TempDir java.nio.file.Path legacy) throws Exception {
         try (var old = database()) {
             old.start();
-            Flyway.configure().dataSource(old.getJdbcUrl(), old.getUsername(), ADMIN).load().migrate();
+            // The old deployment had only V1, without financial repeatable scripts.
+            String v1 = "V1__initialize_infrastructure.sql";
+            java.nio.file.Files.copy(java.nio.file.Path.of("src/main/resources/db/migration", v1), legacy.resolve(v1));
+            Flyway.configure().locations("filesystem:" + legacy)
+                    .dataSource(old.getJdbcUrl(), old.getUsername(), ADMIN).load().migrate();
             var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
                     old.getJdbcUrl(), old.getUsername(), ADMIN);
             var before = new JdbcTemplate(source).queryForMap(
