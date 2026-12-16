@@ -16,6 +16,15 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
  * backed by {@link AuthenticatedPrincipal} and strict {@link FinancialRole} authorities.
  */
 public final class FinancialJwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
+    private final UserAuthRepository userAuthRepository;
+
+    public FinancialJwtAuthenticationConverter() {
+        this(null);
+    }
+
+    public FinancialJwtAuthenticationConverter(UserAuthRepository userAuthRepository) {
+        this.userAuthRepository = userAuthRepository;
+    }
 
     @Override
     public AbstractAuthenticationToken convert(Jwt jwt) {
@@ -24,17 +33,30 @@ public final class FinancialJwtAuthenticationConverter implements Converter<Jwt,
         if (expiresAt == null) {
             throw new InvalidBearerTokenException("Invalid authentication token");
         }
-        Set<FinancialRole> roles = extractRoles(jwt);
+        Set<FinancialRole> tokenRoles = extractRoles(jwt);
+        Set<FinancialRole> effectiveRoles = resolveDatabaseAuthorizedRoles(userId, tokenRoles);
         var principal = new AuthenticatedPrincipal(
                 userId,
-                roles,
+                effectiveRoles,
                 jwt.getId(),
                 jwt.getIssuedAt(),
                 expiresAt);
-        var authorities = roles.stream()
+        var authorities = effectiveRoles.stream()
                 .map(FinancialRole::toGrantedAuthority)
                 .toList();
         return new FinancialAuthenticationToken(principal, authorities);
+    }
+
+    private Set<FinancialRole> resolveDatabaseAuthorizedRoles(UUID userId, Set<FinancialRole> tokenRoles) {
+        if (userAuthRepository == null || !userAuthRepository.usersTableExists()) {
+            return tokenRoles;
+        }
+        FinancialRole activeDbRole = userAuthRepository.findActiveRole(userId)
+                .orElseThrow(() -> new InvalidBearerTokenException("Invalid authentication token"));
+        if (!tokenRoles.contains(activeDbRole)) {
+            throw new InvalidBearerTokenException("Invalid authentication token");
+        }
+        return Set.of(activeDbRole);
     }
 
     private static UUID parseSubjectUuid(String subject) {

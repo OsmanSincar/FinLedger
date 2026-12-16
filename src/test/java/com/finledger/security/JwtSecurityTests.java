@@ -85,12 +85,17 @@ class JwtSecurityTests {
         String pemPublicKey = "-----BEGIN PUBLIC KEY-----\n"
                 + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(trustedKeys.getPublic().getEncoded())
                 + "\n-----END PUBLIC KEY-----";
+        String pemPrivateKey = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(trustedKeys.getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----";
         registry.add("spring.datasource.url", DB::getJdbcUrl);
         registry.add("RUNTIME_PASSWORD", () -> RUNTIME_PWD);
         registry.add("spring.flyway.enabled", () -> "false");
         registry.add("finledger.security.jwt.issuer", () -> ISSUER);
         registry.add("finledger.security.jwt.audience", () -> AUDIENCE);
         registry.add("finledger.security.jwt.public-key", () -> pemPublicKey);
+        registry.add("finledger.security.jwt.private-key", () -> pemPrivateKey);
+        registry.add("finledger.security.jwt.access-token-ttl", () -> "PT15M");
     }
 
     @Autowired
@@ -104,6 +109,15 @@ class JwtSecurityTests {
 
     @Autowired
     private RoleGuardProbe roleGuardProbe;
+
+    @Autowired
+    private JwtTokenService jwtTokenService;
+
+    @Autowired
+    private SecurityContextPrincipalResolver principalResolver;
+
+    @Autowired
+    private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 
     @TestConfiguration
     static class MethodSecurityProbeConfig {
@@ -269,10 +283,105 @@ class JwtSecurityTests {
     @Test
     void failClosedDecoderRejectsTokensWhenNoPublicKeyIsConfigured() throws Exception {
         var config = new JwtDecoderConfiguration();
-        JwtDecoder failClosed = config.jwtDecoder(new JwtSecurityProperties(ISSUER, AUDIENCE, "", null));
+        JwtDecoder failClosed = config.jwtDecoder(new JwtSecurityProperties(ISSUER, AUDIENCE, "", null, "", null, null));
         String token = signToken(trustedKeys, UUID.randomUUID().toString(), ISSUER, List.of(AUDIENCE),
                 Instant.now().plusSeconds(300), List.of("CUSTOMER"));
         assertThrows(JwtException.class, () -> failClosed.decode(token));
         assertThat(trustedKeys.getPublic()).isInstanceOf(RSAPublicKey.class);
+    }
+
+    @Test
+    void databaseBackedLoginTokenIssuanceBruteForceProtectionAndLiveStatusEnforcement() throws Exception {
+        // Seed a test-local ledger.users table matching V2 schema (dropped in finally)
+        UUID activeId = UUID.randomUUID();
+        UUID suspendedId = UUID.randomUUID();
+        String rawPwd = "StrongTestPass!2026";
+        String bcryptHash = passwordEncoder.encode(rawPwd);
+
+        try (var migrator = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
+             var sql = migrator.createStatement()) {
+            sql.execute("""
+                    CREATE TABLE ledger.users (
+                        id uuid PRIMARY KEY,
+                        email varchar(255) NOT NULL UNIQUE,
+                        full_name varchar(150) NOT NULL,
+                        password_hash varchar(255) NOT NULL,
+                        role varchar(20) NOT NULL,
+                        status varchar(20) NOT NULL
+                    )
+                    """);
+            sql.execute("GRANT SELECT ON ledger.users TO ledger_runtime");
+            try (var ps = migrator.prepareStatement(
+                    "INSERT INTO ledger.users (id, email, full_name, password_hash, role, status) VALUES (?, ?, ?, ?, ?, ?)")) {
+                ps.setObject(1, activeId);
+                ps.setString(2, "alice@finledger.local");
+                ps.setString(3, "Alice");
+                ps.setString(4, bcryptHash);
+                ps.setString(5, "CUSTOMER");
+                ps.setString(6, "ACTIVE");
+                ps.executeUpdate();
+
+                ps.setObject(1, suspendedId);
+                ps.setString(2, "bob@finledger.local");
+                ps.setString(3, "Bob");
+                ps.setString(4, bcryptHash);
+                ps.setString(5, "CUSTOMER");
+                ps.setString(6, "SUSPENDED");
+                ps.executeUpdate();
+            }
+
+            // 1. Successful login issues signed RS256 JWT
+            var loginRes = mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType("application/json")
+                            .content("{\"email\":\"ALICE@finledger.local\",\"password\":\"" + rawPwd + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                    .andReturn();
+            String issuedJwt = new tools.jackson.databind.ObjectMapper()
+                    .readTree(loginRes.getResponse().getContentAsString())
+                    .get("accessToken").asText();
+
+            var auth = jwtConverter.convert(jwtDecoder.decode(issuedJwt));
+            SecurityContextHolder.getContext().setAuthentication(auth);
+            try {
+                assertThat(principalResolver.requireUserId()).isEqualTo(activeId);
+                assertThat(principalResolver.requirePrincipal().isCustomer()).isTrue();
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+
+            // 2. Principal resolver fails closed when unauthenticated
+            assertThrows(AccessDeniedException.class, () -> principalResolver.requireUserId());
+
+            // 3. Suspended user cannot log in (generic 401)
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType("application/json")
+                            .content("{\"email\":\"bob@finledger.local\",\"password\":\"" + rawPwd + "\"}"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(content().json("{\"error\":\"unauthorized\",\"message\":\"Authentication failed\"}"));
+
+            // 4. Suspending Alice invalidates her already-issued JWT immediately via live DB check
+            sql.execute("UPDATE ledger.users SET status = 'SUSPENDED' WHERE id = '" + activeId + "'");
+            assertThrows(InvalidBearerTokenException.class, () -> jwtConverter.convert(jwtDecoder.decode(issuedJwt)));
+
+            // 5. Brute-force protection: 5 failed attempts -> 6th returns 429 with Retry-After
+            String target = "brute-" + UUID.randomUUID() + "@finledger.local";
+            for (int i = 0; i < 5; i++) {
+                mockMvc.perform(post("/api/v1/auth/login")
+                                .contentType("application/json")
+                                .content("{\"email\":\"" + target + "\",\"password\":\"wrong\"}"))
+                        .andExpect(status().isUnauthorized());
+            }
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType("application/json")
+                            .content("{\"email\":\"" + target + "\",\"password\":\"wrong\"}"))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(header().exists(HttpHeaders.RETRY_AFTER));
+        } finally {
+            try (var migrator = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
+                 var sql = migrator.createStatement()) {
+                sql.execute("DROP TABLE IF EXISTS ledger.users");
+            }
+        }
     }
 }

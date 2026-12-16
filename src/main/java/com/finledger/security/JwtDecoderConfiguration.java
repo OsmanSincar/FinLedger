@@ -12,6 +12,8 @@ import java.util.List;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
@@ -50,8 +52,13 @@ public class JwtDecoderConfiguration {
     }
 
     @Bean
-    public FinancialJwtAuthenticationConverter financialJwtAuthenticationConverter() {
-        return new FinancialJwtAuthenticationConverter();
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(12);
+    }
+
+    @Bean
+    public FinancialJwtAuthenticationConverter financialJwtAuthenticationConverter(UserAuthRepository userAuthRepository) {
+        return new FinancialJwtAuthenticationConverter(userAuthRepository);
     }
 
     public static OAuth2TokenValidator<Jwt> buildValidator(JwtSecurityProperties properties) {
