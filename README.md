@@ -1,5 +1,7 @@
 # FinLedger
 
+The [financial core guide](docs/FINANCIAL_CORE.md) covers the simulation-only services, deployment order, exact grants, trust boundary and FTC-001 through FTC-026. No financial HTTP endpoints are enabled.
+
 Java 21 Spring Boot modular monolith with PostgreSQL 17. See the [API contract](docs/SPEC.md), [privilege model](docs/ARCHITECTURE.md), [task list](docs/TASKS.md) and [verification record](docs/STATUS.md). Commands use PowerShell, Docker Compose v2 and Linux containers.
 
 ## Credentials
@@ -71,7 +73,7 @@ Use a fresh terminal without exported administrator or migration credentials. Cl
 
 Run `.\mvnw.cmd -B -ntp clean verify` with Docker running. No private file or development database is required. Testcontainers runs fresh provisioning, repeat provisioning, a legacy upgrade, real migrations, permission denials, HTTP tests and an outage simulation. Connection warnings during the outage are expected. Docker failures fail the suite.
 
-For a running Compose stack, expect UP, the four system fields, HTTP 403, a nonzero UID and one successful V1 row. Repeat the migration job and compare the timestamp and checksum.
+For a running Compose stack, expect UP, the four system fields, HTTP 403, a nonzero UID, successful V1–V6 and the repeatable grant script. Repeat the migration job and compare the versioned timestamps and checksums. The grant script runs again to remove drift.
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8080/actuator/health

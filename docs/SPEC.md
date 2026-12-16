@@ -15,4 +15,4 @@ Default local system response
 
 RUNNING reports that the process can answer. Use health for database availability. Public values must contain no credentials or internal connection details. Other normal paths and methods receive HTTP 403. Actuator discovery, health subpaths, environment, configuration and heap dumps are outside the allowlist.
 
-A database is required at boot. The separate migration job initializes the provisioned ledger schema, records V1 and validates applied migrations on later runs. Compose requires successful migration before starting the web service. An existing nonempty application schema without history requires explicit review before migration. There are no financial tables or operations.
+A database is required at boot. The migration job initializes the provisioned ledger schema, records V1–V6, validates applied migrations and reapplies financial permissions. Compose requires successful migration before starting the web service. An existing nonempty application schema without history requires explicit review. The [financial services](FINANCIAL_CORE.md) are internal only.

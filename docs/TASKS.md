@@ -1,5 +1,9 @@
 # Infrastructure tasks
 
+## TASK-002B
+
+Financial schema, posting services, runtime grant policy and financial regression tests are implemented on the feature branch. See [coverage and integration notes](FINANCIAL_CORE.md). Independent QA alignment and technical approval remain open. JWT and financial HTTP integration are separate work.
+
 TASK-001A through TASK-001C and TASK-001D-1 were reported complete at handoff. TASK-001D added JPA, HikariCP, Flyway, default-deny security, profiles, real PostgreSQL tests, non-root Compose packaging and CI.
 
 ## TASK-001D-R1

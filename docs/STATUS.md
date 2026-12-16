@@ -1,4 +1,8 @@
-# TASK-001D-R1 validation on 2026-12-15
+# TASK-002B validation on 2026-12-16
+
+Maven Wrapper clean verify passed 67 tests with zero failures, errors or skips on the financial branch based on 61d06cd. This includes 34 infrastructure and 33 financial cases on disposable PostgreSQL 17. The [coverage matrix](FINANCIAL_CORE.md) distinguishes service tests from pending JWT and HTTP integration. Independent QA at 7c92f78 still requires fixture alignment. No development database migration or merge was performed.
+
+## TASK-001D-R1 validation on 2026-12-15
 
 Java 21.0.9, Maven Wrapper 3.10.2, Spring Boot 4.2.0, PostgreSQL 17.12 and Docker Engine 29.10.1. Reproduction steps are in the [README](../README.md).
 

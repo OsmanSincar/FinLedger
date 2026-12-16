@@ -1,6 +1,6 @@
 # Architecture and security
 
-One Spring Boot application serves MVC and Actuator on one port. The system controller returns an immutable DTO built from public configuration. The Spring Security chain permits only the two GET paths in the [contract](SPEC.md). CSRF stays enabled, all other requests fall through to denyAll, and an empty user store suppresses the generated account. No login, JWT or financial authorization is implemented. Health hides components, probe groups and details.
+One Spring Boot application serves MVC and Actuator on one port. The system controller returns an immutable DTO built from public configuration. The Spring Security chain permits only the two GET paths in the [contract](SPEC.md). CSRF stays enabled, all other requests fall through to denyAll, and an empty user store suppresses the generated account. Internal financial operations require a trusted principal. Login and JWT remain pending. Health hides components, probe groups and details.
 
 ## PostgreSQL privilege boundaries
 
@@ -8,11 +8,11 @@ One Spring Boot application serves MVC and Actuator on one port. The system cont
 | --- | --- | --- |
 | POSTGRES_USER | Cluster superuser and database owner | PostgreSQL and explicit administrative provision job |
 | ledger_migrator | CONNECT, owns ledger schema and migration history, manages schema objects | One-shot migrate process |
-| ledger_runtime | CONNECT and ledger USAGE only, no application object grants | HikariCP in the web process |
+| ledger_runtime | CONNECT, ledger USAGE and [explicit financial grants](FINANCIAL_CORE.md) | HikariCP in the web process |
 
-Both service roles use NOINHERIT with no memberships, superuser, role creation, database creation, replication or RLS bypass. Neither owns the database. Provisioning revokes PUBLIC database access including TEMP, closes public schema access and restricts ledger. It removes PUBLIC and runtime grants on existing ledger tables, sequences and routines. Global and schema-specific migrator defaults withhold table, sequence and function access including default PUBLIC EXECUTE. Runtime has no history access, ownership, CREATE or TRUNCATE. No financial tables exist.
+Both service roles use NOINHERIT with no memberships, superuser, role creation, database creation, replication or RLS bypass. Neither owns the database. Provisioning revokes PUBLIC database access including TEMP, closes public schema access and restricts ledger. Global and schema-specific migrator defaults withhold table, sequence and function access including default PUBLIC EXECUTE. Runtime has no Flyway history access, ownership, CREATE or TRUNCATE.
 
-The administrator runs [provision.sql](../ops/provision.sql) explicitly for fresh and existing volumes. Its transaction rejects unexpected role memberships and ownership. Reprovisioning resets both service passwords and clears application object grants. Review that behavior before adding future per-object permissions. Grant only reviewed operations on named objects. Keep history private.
+The administrator runs [provision.sql](../ops/provision.sql) explicitly for fresh and existing volumes. Its transaction rejects unexpected role memberships and ownership. Reprovisioning resets both service passwords and preserves explicit financial grants. The subsequent Flyway job reapplies the allowlist and removes unauthorized grants.
 
 ## Lifecycle
 
