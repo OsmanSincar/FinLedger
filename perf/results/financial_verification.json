@@ -1,60 +1,70 @@
 {
-    "finalSystemMetrics":  {
-                               "hikariActive":  "hikaricp_connections_active{pool=\"HikariPool-1\"} 0.0",
-                               "pgDockerStats":  "0.62%|378.9MiB / 7.403GiB",
-                               "hikariPending":  "hikaricp_connections_pending{pool=\"HikariPool-1\"} 0.0",
-                               "hikariTimeout":  "hikaricp_connections_timeout_total{pool=\"HikariPool-1\"} 0.0",
-                               "jvmMemoryUsed":  "jvm_memory_used_bytes{area=\"heap\",id=\"G1 Eden Space\"} 1.23731968E8; jvm_memory_used_bytes{area=\"heap\",id=\"G1 Old Gen\"} 5.8745312E7; jvm_memory_used_bytes{area=\"heap\",id=\"G1 Survivor Space\"} 2435192.0",
-                               "hikariMax":  "hikaricp_connections_max{pool=\"HikariPool-1\"} 10.0",
-                               "finRetries":  "financial_idempotency_total{outcome=\"replay\"} 69518.0; financial_operations_total{operation=\"OPENING_FUNDING\",outcome=\"success\"} 110.0; financial_operations_total{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 7604.0; financial_operations_total{operation=\"TRANSFER\",outcome=\"success\"} 196984.0; financial_reconciliation_discrepancies_total 0.0; financial_reconciliation_runs_total{outcome=\"matched\"} 1.0; financial_transaction_duration_seconds_count{operation=\"OPENING_FUNDING\",outcome=\"success\"} 110; financial_transaction_duration_seconds_sum{operation=\"OPENING_FUNDING\",outcome=\"success\"} 0.604171849; financial_transaction_duration_seconds_count{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 7604; financial_transaction_duration_seconds_sum{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 521.419326573; financial_transaction_duration_seconds_count{operation=\"TRANSFER\",outcome=\"success\"} 196984; financial_transaction_duration_seconds_sum{operation=\"TRANSFER\",outcome=\"success\"} 2163.897420296; financial_transaction_duration_seconds_max{operation=\"OPENING_FUNDING\",outcome=\"success\"} 0.0; financial_transaction_duration_seconds_max{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 0.0; financial_transaction_duration_seconds_max{operation=\"TRANSFER\",outcome=\"success\"} 0.112387774",
-                               "appDockerStats":  "0.38%|520MiB / 7.403GiB"
-                           },
-    "pendingTransactionCount":  0,
-    "unbalancedJournalCount":  0,
-    "totalPostedTransactions":  127576,
-    "inProgressKeyCount":  0,
-    "duplicateChecks":  {
-                            "duplicate_idempotent_vu20":  {
-                                                              "srcBalance":  "975.00",
-                                                              "postedTxCount":  1,
-                                                              "dstBalance":  "25.00"
-                                                          },
-                            "duplicate_idempotent_vu10":  {
-                                                              "srcBalance":  "975.00",
-                                                              "postedTxCount":  1,
-                                                              "dstBalance":  "25.00"
-                                                          },
-                            "duplicate_idempotent_vu50":  {
-                                                              "srcBalance":  "975.00",
-                                                              "postedTxCount":  1,
-                                                              "dstBalance":  "25.00"
-                                                          }
-                        },
-    "oppositeBalanceSum":  "1000000.00",
-    "reconciliation":  {
-                           "id":  "66ef1d86-847b-4589-8075-4a1830dfabbf",
-                           "status":  "MATCHED",
-                           "accountsChecked":  125,
-                           "discrepanciesFound":  0,
-                           "startedAt":  "2026-12-16T11:23:23.307782Z",
-                           "completedAt":  "2026-12-16T11:23:23.670523Z"
-                       },
-    "negativeCustomerCount":  0,
-    "globalTrialBalanceDelta":  "0.00",
-    "totalFailedTransactions":  7604,
-    "competingChecks":  {
-                            "competing_balance_vu10":  {
-                                                           "srcBalance":  "0.00",
-                                                           "dstBalance":  "100.00"
-                                                       },
-                            "competing_balance_vu20":  {
-                                                           "srcBalance":  "0.00",
-                                                           "dstBalance":  "100.00"
-                                                       },
-                            "competing_balance_vu50":  {
-                                                           "srcBalance":  "0.00",
-                                                           "dstBalance":  "100.00"
-                                                       }
-                        },
-    "postgresConfig":  "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit|100|128MB|4MB"
+  "warmupPosted": 37879.0,
+  "reconciliation": {
+    "id": "99fd4e9a-4e70-4930-9383-273b9d1cc9a4",
+    "status": "MATCHED",
+    "accountsChecked": 125,
+    "discrepanciesFound": 0,
+    "startedAt": "2026-12-17T09:49:13.724Z",
+    "completedAt": "2026-12-17T09:49:13.849345Z"
+  },
+  "k6ImageId": "sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e",
+  "oppositeBalanceSum": "1000000.00",
+  "fixtureDelta": {
+    "posted": 150,
+    "entries": 300,
+    "failed": 0
+  },
+  "competingChecks": {
+    "competing_balance_vu50": {
+      "srcBalance": "0.00",
+      "dstBalance": "100.00"
+    },
+    "competing_balance_vu20": {
+      "srcBalance": "0.00",
+      "dstBalance": "100.00"
+    },
+    "competing_balance_vu10": {
+      "srcBalance": "0.00",
+      "dstBalance": "100.00"
+    }
+  },
+  "pendingTransactionCount": 0,
+  "globalTrialBalanceDelta": "0.00",
+  "duplicateChecks": {
+    "duplicate_idempotent_vu20": {
+      "postedTxCount": 1,
+      "srcBalance": "975.00",
+      "dstBalance": "25.00"
+    },
+    "duplicate_idempotent_vu10": {
+      "postedTxCount": 1,
+      "srcBalance": "975.00",
+      "dstBalance": "25.00"
+    },
+    "duplicate_idempotent_vu50": {
+      "postedTxCount": 1,
+      "srcBalance": "975.00",
+      "dstBalance": "25.00"
+    }
+  },
+  "evidenceNonce": "5b59c8224060412aaf7a69c9c47409bf",
+  "inProgressKeyCount": 0,
+  "measuredPosted": 126303.0,
+  "finalSystemMetrics": {
+    "hikariTimeout": "hikaricp_connections_timeout_total{pool=\"HikariPool-1\"} 0.0",
+    "finRetries": "financial_idempotency_total{outcome=\"replay\"} 88339.0; financial_operations_total{operation=\"OPENING_FUNDING\",outcome=\"success\"} 110.0; financial_operations_total{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 18230.0; financial_operations_total{operation=\"TRANSFER\",outcome=\"success\"} 252561.0; financial_reconciliation_discrepancies_total 0.0; financial_reconciliation_runs_total{outcome=\"matched\"} 1.0; financial_transaction_duration_seconds_count{operation=\"OPENING_FUNDING\",outcome=\"success\"} 110; financial_transaction_duration_seconds_sum{operation=\"OPENING_FUNDING\",outcome=\"success\"} 0.57117874; financial_transaction_duration_seconds_count{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 18230; financial_transaction_duration_seconds_sum{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 528.352546201; financial_transaction_duration_seconds_count{operation=\"TRANSFER\",outcome=\"success\"} 252561; financial_transaction_duration_seconds_sum{operation=\"TRANSFER\",outcome=\"success\"} 2248.431951629; financial_transaction_duration_seconds_max{operation=\"OPENING_FUNDING\",outcome=\"success\"} 0.0; financial_transaction_duration_seconds_max{operation=\"TRANSFER\",outcome=\"insufficient_funds\"} 0.0; financial_transaction_duration_seconds_max{operation=\"TRANSFER\",outcome=\"success\"} 5.841977505",
+    "hikariMax": "hikaricp_connections_max{pool=\"HikariPool-1\"} 10.0",
+    "jvmMemoryUsed": "jvm_memory_used_bytes{area=\"heap\",id=\"G1 Eden Space\"} 1.2582912E7; jvm_memory_used_bytes{area=\"heap\",id=\"G1 Old Gen\"} 5.7026128E7; jvm_memory_used_bytes{area=\"heap\",id=\"G1 Survivor Space\"} 2193272.0",
+    "hikariPending": "hikaricp_connections_pending{pool=\"HikariPool-1\"} 0.0",
+    "appDockerStats": "0.15%|414.2MiB / 7.403GiB",
+    "pgDockerStats": "0.45%|550.5MiB / 7.403GiB",
+    "hikariActive": "hikaricp_connections_active{pool=\"HikariPool-1\"} 0.0"
+  },
+  "negativeCustomerCount": 0,
+  "unbalancedJournalCount": 0,
+  "appImageId": "sha256:8afe2c89bc6fea73a45b4941082fa7b22da8a251194c0e3600ac60cf3bef30c4",
+  "postgresConfig": "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit|100|128MB|4MB",
+  "totalFailedTransactions": 18230,
+  "totalPostedTransactions": 164332
 }

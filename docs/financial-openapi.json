@@ -54,7 +54,6 @@
               }
             }
           },
-          "400": { "description": "Invalid request" },
           "401": {
             "description": "Credentials rejected",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginError" } } }
@@ -63,7 +62,8 @@
             "description": "Login admission limit reached",
             "headers": { "Retry-After": { "schema": { "type": "integer", "example": 60 } } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginError" } } }
-          }
+          },
+          "default": { "description": "Request rejected or service unavailable" }
         }
       }
     },

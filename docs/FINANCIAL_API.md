@@ -27,4 +27,4 @@ The successful response is HTTP 200 with Cache-Control set to no-store. The defa
 
 Send `Authorization: Bearer <accessToken>` on financial requests. The server verifies signature, issuer, audience and expiry, derives the actor from the verified subject, then reads the current active identity and role from PostgreSQL. Role claims alone grant no access. Financial endpoints return 401 for missing or invalid credentials and 403 for denied operations.
 
-Login returns 400 for invalid request input, 401 for rejected credentials and 429 with Retry-After when admission is blocked. Failed and in-flight attempts use the per-email and per-IP budget. The current process permits at most five per email and ten per IP within the 60-second budget. Rate state is bounded and local to one application instance.
+Login returns 401 for rejected credentials and 429 with Retry-After when admission is blocked. Failed and in-flight attempts use the per-email and per-IP budget. The current process permits at most five per email and ten per IP within the 60-second budget. Rate state is bounded and local to one application instance.
