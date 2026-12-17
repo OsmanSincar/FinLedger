@@ -1,4 +1,8 @@
-# TASK-004A validation
+# FinLedger 1.0.0 validation
+
+The release remediation passed all 112 Maven tests with zero failures, errors and skips. All 26 independent financial FTC cases executed. See the [performance evidence](PERFORMANCE_REPORT.md) and the [installation and authentication steps](../README.md).
+
+## TASK-004A validation
 
 Maven Wrapper clean verify passed 101 of 103 discovered cases. Two independent QA cases require JWT integration and remain disabled. SEC-DEFECT-01 passed the independent drift test and the exact ACL, history and failure regressions. See the [security and monitoring guide](SECURITY_OBSERVABILITY.md).
 

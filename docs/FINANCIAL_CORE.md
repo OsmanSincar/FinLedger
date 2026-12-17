@@ -31,7 +31,7 @@ The callback assumes a dedicated, migration-owned ledger schema. It runs even wh
 
 The administrator finledger provisions roles. The migration owner ledger_migrator owns the ledger schema. Both are trusted. The runtime has the approved broad read rights including user hashes and cached responses. Keep database credentials and raw queries inaccessible to clients. This design has no database-level proof of end-user identity. Anyone with a runtime connection could assert another active actor, submit an otherwise valid posting, insert an audit row or modify permitted metadata. SQL checks actor status, role and ownership, including on replay. They cannot authenticate the holder of an actor UUID.
 
-The future authentication integration must supply a trusted CurrentPrincipal bean from verified credentials. Without it the services deny user actions. No service accepts the actor as a request parameter. The internal service tests exercise policy with known fixture identities. End-to-end JWT and financial HTTP tests remain pending.
+The JWT adapter supplies CurrentPrincipal from a verified token and current database role. Without it the services deny user actions. No service accepts the actor as a request parameter. Service tests use known fixture identities. The independent QA suite exercises replay authorization and pool saturation over HTTP with signed JWTs.
 
 ## Services and accounting
 
@@ -66,7 +66,7 @@ Run `.\mvnw.cmd -B -ntp clean verify` with Docker running. The 34 infrastructure
 | 011 | Late inserts blocked for posted, reversed and failed headers |
 | 012 | Pending, failed with entries, empty posted and unfinished keys fail at commit |
 | 013 | After-function fault before commit rolls back, retry leaves 70 and 50 |
-| 014 | Domain and SQL precision, nonfinite amounts and currency checks. HTTP parsing pending. |
+| 014 | Domain and SQL precision, nonfinite amounts and currency checks. The REST suite checks malformed amounts. |
 | 015 | Exact upper bound, single and cumulative overflow |
 | 016 | Five competing 40 transfers from 100, two settle, three fail, 20 and 80 remain |
 | 017 | Twenty opposite transfers, 1000 each, zero retries |
@@ -74,10 +74,10 @@ Run `.\mvnw.cmd -B -ntp clean verify` with Docker running. The 34 infrastructure
 | 019 | Three concurrent equivalent amounts, one posting, 400 and 100 |
 | 020 | Changed payload conflicts, 450 and 50 |
 | 021 | Injected 08006 after first leg, same-key retry leaves 80 and 20 |
-| 022 | Suspension and ownership checked before replay internally. JWT pending. |
+| 022 | Suspension and ownership checked before replay through signed JWT requests. |
 | 023 | Two reversal contenders, one settlement and one conflict, 100 and 0 |
 | 024 | Spent funds prevent reversal, 40, 10 and 50 |
-| 025 | Four pool connections, twenty workers, twelve posted and eight denied, 880 and 1120. HTTP/JWT burst pending. |
+| 025 | Saturated pool with concurrent signed-JWT requests and independent audit and balance checks. |
 | 026 | Privileged 100 to 125 drift detected with delta 25, no automatic repair |
 
 The independent QA branch is separate. Its original fixtures at 7c92f78 require alignment for nonzero seed balances, linked completed keys, the financial grant allowlist, FK-aware truncation and PostgreSQL infinity coercion. Its function-presence checks alone do not establish concurrency behavior. Use the service and SQL tests above as additional evidence. Re-run independent QA after fixture alignment before integration.

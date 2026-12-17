@@ -3,7 +3,7 @@
   "info": {
     "title": "FinLedger Financial API",
     "version": "1.0.0",
-    "description": "Simulation only. Financial routes stay closed until the JWT integration is enabled."
+    "description": "Simulation only. Financial routes require database-backed RS256 bearer authentication."
   },
   "servers": [
     {
@@ -16,6 +16,57 @@
     }
   ],
   "paths": {
+    "/auth/login": {
+      "post": {
+        "operationId": "login",
+        "summary": "Exchange credentials for an RS256 access token",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": { "type": "string", "minLength": 1, "maxLength": 255 },
+                  "password": { "type": "string", "format": "password", "minLength": 1, "maxLength": 256 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Credentials verified",
+            "headers": { "Cache-Control": { "schema": { "const": "no-store" } } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["accessToken", "tokenType", "expiresInSeconds"],
+                  "properties": {
+                    "accessToken": { "type": "string" },
+                    "tokenType": { "const": "Bearer" },
+                    "expiresInSeconds": { "type": "integer", "minimum": 1, "example": 900 }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Invalid request" },
+          "401": {
+            "description": "Credentials rejected",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginError" } } }
+          },
+          "429": {
+            "description": "Login admission limit reached",
+            "headers": { "Retry-After": { "schema": { "type": "integer", "example": 60 } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginError" } } }
+          }
+        }
+      }
+    },
     "/accounts": {
       "post": {
         "operationId": "createAccount",
@@ -1766,6 +1817,14 @@
       }
     },
     "schemas": {
+      "LoginError": {
+        "type": "object",
+        "required": ["error", "message"],
+        "properties": {
+          "error": { "enum": ["unauthorized", "too_many_requests"] },
+          "message": { "type": "string" }
+        }
+      },
       "CreateAccount": {
         "type": "object",
         "required": [

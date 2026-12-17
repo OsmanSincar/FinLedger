@@ -6,9 +6,10 @@
     Never modifies any development database or volume.
 #>
 param(
-    [string]$ImageTag = "finledger-perf:dfe2305",
-    [int]$WarmupSeconds = 5,
-    [int]$MeasureSeconds = 12
+    [string]$ImageTag = "finledger-perf:1.0.0",
+    [string]$K6Image = "grafana/k6@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e",
+    [ValidateRange(1, 120)][int]$WarmupSeconds = 3,
+    [ValidateRange(1, 120)][int]$MeasureSeconds = 10
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,26 +20,32 @@ New-Item -ItemType Directory -Force -Path $ResultsDir | Out-Null
 New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 $FixturesDir = Join-Path $TempDir "fixtures"
 $SecretsDir = Join-Path $TempDir "secrets"
-New-Item -ItemType Directory -Force -Path $FixturesDir, $SecretsDir | Out-Null
+$PhaseDir = Join-Path $TempDir "phases"
+New-Item -ItemType Directory -Force -Path $FixturesDir, $SecretsDir, $PhaseDir | Out-Null
+$Nonce = [guid]::NewGuid().ToString("N")
 
-$NetName = "finledger-perf-net"
-$PgName = "finledger-perf-pg"
-$AppName = "finledger-perf-app"
+$NetName = "finledger-perf-net-$Nonce"
+$PgName = "finledger-perf-pg-$Nonce"
+$AppName = "finledger-perf-app-$Nonce"
 
 # Ephemeral runtime passwords (never committed)
 $BootstrapPwd = "PerfBoot-" + [guid]::NewGuid().ToString("N")
 $MigratorPwd  = "PerfMigr-" + [guid]::NewGuid().ToString("N")
 $RuntimePwd   = "PerfRunt-" + [guid]::NewGuid().ToString("N")
 $PromPwd      = "PerfProm-" + [guid]::NewGuid().ToString("N") + "99"
-$DemoUserPwd  = "PerfUser!2026"
+$DemoUserPwd  = "PerfUser-" + [guid]::NewGuid().ToString("N")
 
 function Cleanup {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     Write-Host "`n[Cleanup] Removing disposable benchmark containers, network, and temp secrets..."
-    cmd /c "docker rm -f $AppName $PgName >nul 2>&1"
-    cmd /c "docker network rm $NetName >nul 2>&1"
-    Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue
+    docker rm -f $AppName $PgName 2>$null | Out-Null
+    docker network rm $NetName 2>$null | Out-Null
+    $resolved = (Resolve-Path -LiteralPath $TempDir).Path
+    if ((Split-Path -Parent $resolved) -eq [IO.Path]::GetTempPath().TrimEnd('\', '/') -and
+        (Split-Path -Leaf $resolved) -match '^finledger-perf-[a-f0-9]{8}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+    }
     $ErrorActionPreference = $prev
 }
 
@@ -64,9 +71,13 @@ public class Keygen {
     $PromPwdFile = Join-Path $SecretsDir "prometheus.pwd"
     [System.IO.File]::WriteAllText($PromPwdFile, $PromPwd, [System.Text.UTF8Encoding]::new($false))
 
-    cmd /c "docker rm -f $AppName $PgName >nul 2>&1"
-    cmd /c "docker network rm $NetName >nul 2>&1"
     docker network create $NetName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Benchmark network creation failed" }
+
+    $K6ImageId = (docker image inspect $K6Image --format '{{.Id}}')
+    if ($LASTEXITCODE -ne 0) { throw "Pull the requested k6 image before running the suite" }
+    $AppImageId = (docker image inspect $ImageTag --format '{{.Id}}')
+    if ($LASTEXITCODE -ne 0) { throw "Build the requested FinLedger image before running the suite" }
 
     Write-Host "[1/6] Starting disposable PostgreSQL 17..."
     docker run -d --rm --name $PgName --network $NetName `
@@ -125,6 +136,27 @@ public class Keygen {
     Write-Host "    App is UP on http://127.0.0.1:18080"
 
     Write-Host "[4/6] Seeding users, accounts, balances, and real RS256 JWTs outside timed workload..."
+    function Get-TransactionCounts {
+        $counts = docker exec -e PGPASSWORD=$MigratorPwd $PgName psql -X -t -A -U ledger_migrator -d finledger_perf -c @"
+SELECT json_build_object(
+    'posted', count(*) FILTER (WHERE status = 'POSTED'),
+    'failed', count(*) FILTER (WHERE status = 'FAILED'),
+    'entries', (SELECT count(*) FROM ledger.ledger_entries))
+FROM ledger.financial_transactions;
+"@
+        if ($LASTEXITCODE -ne 0) { throw "Could not snapshot transaction counts" }
+        return ($counts | ConvertFrom-Json)
+    }
+
+    function Get-CountDelta($before, $after) {
+        return @{
+            posted = $after.posted - $before.posted
+            failed = $after.failed - $before.failed
+            entries = $after.entries - $before.entries
+        }
+    }
+
+    $BeforeFixtures = Get-TransactionCounts
     docker exec $PgName psql -X -U finledger -d finledger_perf -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;" | Out-Null
     $BcryptHash = (docker exec $PgName psql -X -t -A -U finledger -d finledger_perf -c "SELECT crypt('$DemoUserPwd', gen_salt('bf', 10));").Trim()
     if (-not $BcryptHash.StartsWith('$2')) { throw "Unexpected BCrypt hash format" }
@@ -216,6 +248,8 @@ public class Keygen {
     $FixtureFile = Join-Path $FixturesDir "fixture.json"
     [System.IO.File]::WriteAllText($FixtureFile, ($fixtureObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
     Write-Host "    Fixture seeded cleanly."
+    $AfterFixtures = Get-TransactionCounts
+    $FixtureDelta = Get-CountDelta $BeforeFixtures $AfterFixtures
 
     # Helper to scrape authenticated Prometheus metrics + docker stats
     function Get-SystemMetrics {
@@ -275,10 +309,11 @@ public class Keygen {
         @{ scenario = "mixed";                 vus = 50; id = "mixed_vu50" }
     )
 
-    $AllResults = @()
-    foreach ($r in $Runs) {
-        $runId = $r.id
-        Write-Host "  -> Running $runId (scenario=$($r.scenario), vus=$($r.vus))..."
+    function Invoke-K6Phase($r, $phase) {
+        $runId = "$($r.id)-$phase"
+        $before = Get-TransactionCounts
+        $resultFile = Join-Path $PhaseDir "$runId.json"
+        if (Test-Path -LiteralPath $resultFile) { throw "Refusing preexisting result for $runId" }
         docker run --rm --network $NetName `
             -e BASE_URL="http://${AppName}:8080" `
             -e SCENARIO=$($r.scenario) `
@@ -286,14 +321,41 @@ public class Keygen {
             -e WARMUP_SECONDS=$WarmupSeconds `
             -e MEASURE_SECONDS=$MeasureSeconds `
             -e RUN_ID=$runId `
+            -e PHASE=$phase `
+            -e RESULT_NONCE=$Nonce `
             -e SHARED_KEY="K-DUP-$runId" `
             -v "${PSScriptRoot}/k6/benchmark.js:/script/benchmark.js:ro" `
             -v "${FixturesDir}:/fixtures:ro" `
-            -v "${ResultsDir}:/results" `
-            grafana/k6:latest run --quiet /script/benchmark.js
+            -v "${PhaseDir}:/results" `
+            $K6ImageId run --quiet /script/benchmark.js | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "k6 failed for $runId (exit $LASTEXITCODE)" }
+        $resJson = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        if ($resJson.runId -ne $runId -or $resJson.nonce -ne $Nonce -or $resJson.phase -ne $phase -or
+            $resJson.scenario -ne $r.scenario -or $resJson.vus -ne $r.vus -or $resJson.requests -le 0 -or
+            $resJson.warmupSeconds -ne $WarmupSeconds -or $resJson.measureSeconds -ne $MeasureSeconds -or
+            $resJson.systemErrors -ne 0 -or
+            $resJson.requests -ne ($resJson.read200Count + $resJson.tx201Count + $resJson.businessRejections422)) {
+            throw "Invalid phase evidence for $runId"
+        }
+        $delta = Get-CountDelta $before (Get-TransactionCounts)
+        $expectedNew = if ($r.scenario -eq "duplicate_idempotent" -and $phase -eq "measure") { 1 } else { $resJson.tx201Count }
+        if ($delta.posted -ne $expectedNew -or $delta.failed -ne $resJson.businessRejections422 -or
+            $delta.entries -ne 2 * $delta.posted) {
+            throw "HTTP and database counts disagree for $runId"
+        }
+        $resJson | Add-Member -NotePropertyName databaseDelta -NotePropertyValue $delta
+        $resJson | Add-Member -NotePropertyName newSettlements -NotePropertyValue $delta.posted
+        $resJson | Add-Member -NotePropertyName idempotentReplays -NotePropertyValue ($resJson.tx201Count - $delta.posted)
+        return $resJson
+    }
 
-        $resJson = Get-Content (Join-Path $ResultsDir "$runId.json") -Raw | ConvertFrom-Json
+    $AllResults = @()
+    foreach ($r in $Runs) {
+        Write-Host "  -> Running $($r.id) (scenario=$($r.scenario), vus=$($r.vus))..."
+        $warmup = Invoke-K6Phase $r "warmup"
+        $resJson = Invoke-K6Phase $r "measure"
         $sys = Get-SystemMetrics
+        $resJson | Add-Member -NotePropertyName warmup -NotePropertyValue $warmup
         $resJson | Add-Member -NotePropertyName "systemSnapshot" -NotePropertyValue $sys
         $AllResults += $resJson
     }
@@ -345,6 +407,12 @@ public class Keygen {
     $finalPrometheus = Get-SystemMetrics
 
     $verification = @{
+        evidenceNonce           = $Nonce
+        appImageId              = $AppImageId
+        k6ImageId               = $K6ImageId
+        fixtureDelta            = $FixtureDelta
+        warmupPosted            = ($AllResults | ForEach-Object { $_.warmup.newSettlements } | Measure-Object -Sum).Sum
+        measuredPosted          = ($AllResults | Measure-Object newSettlements -Sum).Sum
         postgresConfig          = $PgConfig
         reconciliation          = $reconRun
         negativeCustomerCount   = [int]$negCount
@@ -360,13 +428,18 @@ public class Keygen {
         finalSystemMetrics      = $finalPrometheus
     }
 
-    [System.IO.File]::WriteAllText((Join-Path $ResultsDir "raw_results.json"), ($AllResults | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText((Join-Path $ResultsDir "financial_verification.json"), ($verification | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-
-    # Remove per-run intermediate files now consolidated into raw_results.json
-    foreach ($r in $Runs) {
-        Remove-Item (Join-Path $ResultsDir "$($r.id).json") -ErrorAction SilentlyContinue
+    if ($reconRun.status -ne "MATCHED" -or $reconRun.discrepanciesFound -ne 0 -or
+        [int]$negCount -ne 0 -or [int]$pendingTx -ne 0 -or [int]$inProgKeys -ne 0 -or
+        [int]$unbalancedTx -ne 0 -or $trialDelta -ne "0.00" -or $oppSum -ne "1000000.00" -or
+        [int]$totalPosted -ne ($FixtureDelta.posted + $verification.warmupPosted + $verification.measuredPosted) -or
+        [int]$totalFailed -ne ($AllResults | Measure-Object businessRejections422 -Sum).Sum -or
+        ($competingChecks.Values | Where-Object { $_.srcBalance -ne "0.00" -or $_.dstBalance -ne "100.00" }) -or
+        ($duplicateChecks.Values | Where-Object { $_.srcBalance -ne "975.00" -or $_.dstBalance -ne "25.00" -or $_.postedTxCount -ne 1 })) {
+        throw "Post-load financial verification failed"
     }
+
+    [System.IO.File]::WriteAllText((Join-Path $ResultsDir "raw_results.json"), ($AllResults | ConvertTo-Json -Depth 9), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $ResultsDir "financial_verification.json"), ($verification | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
     Write-Host "`n[DONE] Benchmarks & financial verification complete!"
     Write-Host "Reconciliation: status=$($reconRun.status), checked=$($reconRun.accountsChecked), discrepancies=$($reconRun.discrepanciesFound)"

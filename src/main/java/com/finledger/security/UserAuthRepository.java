@@ -43,11 +43,6 @@ public class UserAuthRepository {
                 .flatMap(FinancialRole::fromClaim);
     }
 
-    public boolean usersTableExists() {
-        Boolean exists = jdbc.queryForObject("SELECT to_regclass('ledger.users') IS NOT NULL", Boolean.class);
-        return Boolean.TRUE.equals(exists);
-    }
-
     public boolean ownsAccount(UUID userId, UUID accountId) {
         Boolean owns = jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM ledger.accounts WHERE id = ? AND user_id = ?)",

@@ -10,7 +10,7 @@ The HTTP interface permits two anonymous GET requests.
 Default local system response
 
 ```json
-{"name":"FinLedger","version":"0.0.1","status":"RUNNING","environment":"development"}
+{"name":"FinLedger","version":"1.0.0","status":"RUNNING","environment":"development"}
 ```
 
 RUNNING reports that the process can answer. Use health for database availability. Public values must contain no credentials or internal connection details. Other normal paths and methods receive HTTP 403. Actuator discovery, health subpaths, environment, configuration and heap dumps are outside the allowlist.

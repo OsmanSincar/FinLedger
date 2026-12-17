@@ -1,6 +1,6 @@
 # Architecture and security
 
-One Spring Boot application serves MVC and Actuator on one port. The system controller returns an immutable DTO built from public configuration. The Spring Security chain permits only the two GET paths in the [contract](SPEC.md). CSRF stays enabled, all other requests fall through to denyAll, and an empty user store suppresses the generated account. Internal financial operations require a trusted principal. Login and JWT remain pending. Health hides components, probe groups and details.
+One Spring Boot application serves MVC and Actuator on one port. System information and health are public reads. Login is public with bounded admission. Financial routes require an RS256 bearer token backed by an active database identity. Remaining routes default to deny. JWT routes use stateless bearer authentication without CSRF tokens. The dedicated monitoring profile restricts the Prometheus endpoint to its separate scrape credential. Health hides components, probe groups and details.
 
 ## PostgreSQL privilege boundaries
 

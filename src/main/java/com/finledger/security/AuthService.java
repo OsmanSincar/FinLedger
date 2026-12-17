@@ -52,28 +52,37 @@ public class AuthService {
         String email = rawEmail.trim().toLowerCase(Locale.ROOT);
         String ip = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
 
-        if (rateLimiter.isBlocked(email, ip)) {
+        var permit = rateLimiter.reserve(email, ip);
+        if (permit == null) {
             throw new TooManyLoginAttemptsException(rateLimiter.retryAfterSeconds());
         }
 
+        boolean succeeded = false;
+        try {
+            var token = authenticate(email, rawPassword);
+            succeeded = true;
+            return token;
+        } finally {
+            rateLimiter.complete(permit, succeeded);
+        }
+    }
+
+    private JwtTokenService.IssuedToken authenticate(String email, String rawPassword) {
         Optional<UserAuthRepository.UserRecord> found = users.findByEmailIgnoreCase(email);
         if (found.isEmpty()) {
             passwordEncoder.matches(rawPassword, dummyHash);
-            rateLimiter.recordFailure(email, ip);
             throw new BadCredentialsException("Authentication failed");
         }
 
         UserAuthRepository.UserRecord user = found.get();
         boolean passwordOk = passwordEncoder.matches(rawPassword, user.passwordHash());
         if (!passwordOk || !"ACTIVE".equals(user.status())) {
-            rateLimiter.recordFailure(email, ip);
             throw new BadCredentialsException("Authentication failed");
         }
 
         FinancialRole role = FinancialRole.fromClaim(user.role())
                 .orElseThrow(() -> new BadCredentialsException("Authentication failed"));
 
-        rateLimiter.recordSuccess(email);
         return tokenService.issue(user.id(), role);
     }
 }

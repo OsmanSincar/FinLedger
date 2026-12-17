@@ -78,6 +78,16 @@ class JwtSecurityTests {
         var provision = DB.execInContainer(
                 "psql", "-X", "-U", DB.getUsername(), "-d", DB.getDatabaseName(), "-f", "/provision.sql");
         assertThat(provision.getExitCode()).isZero();
+        try (var owner = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
+             var sql = owner.createStatement()) {
+            sql.execute("""
+                    CREATE TABLE ledger.users (
+                        id uuid PRIMARY KEY, email varchar(255) NOT NULL UNIQUE, full_name varchar(150) NOT NULL,
+                        password_hash varchar(255) NOT NULL, role varchar(20) NOT NULL, status varchar(20) NOT NULL
+                    )
+                    """);
+            sql.execute("GRANT SELECT ON ledger.users TO ledger_runtime");
+        }
     }
 
     @DynamicPropertySource
@@ -175,8 +185,8 @@ class JwtSecurityTests {
     }
 
     @Test
-    void validJwtMapsTypedPrincipalAndAllFinancialRolesWithoutRetainingCredentials() throws Exception {
-        UUID userId = UUID.randomUUID();
+    void validJwtMapsTypedPrincipalAndOnlyTheAuthoritativeRoleWithoutRetainingCredentials() throws Exception {
+        UUID userId = seedRole("CUSTOMER");
         String token = signToken(trustedKeys, userId.toString(), ISSUER, List.of(AUDIENCE),
                 Instant.now().plusSeconds(300), List.of("CUSTOMER", "AUDITOR"));
 
@@ -191,18 +201,18 @@ class JwtSecurityTests {
         AuthenticatedPrincipal principal = ((FinancialAuthenticationToken) auth).getPrincipal();
         assertThat(principal.userId()).isEqualTo(userId);
         assertThat(principal.isCustomer()).isTrue();
-        assertThat(principal.isAuditor()).isTrue();
+        assertThat(principal.isAuditor()).isFalse();
         assertThat(principal.isAdmin()).isFalse();
         assertThat(principal.tokenId()).isNotBlank();
         assertThat(principal.expiresAt()).isAfter(Instant.now());
         assertThat(auth.getAuthorities())
                 .extracting("authority")
-                .containsExactlyInAnyOrder("ROLE_CUSTOMER", "ROLE_AUDITOR");
+                .containsExactly("ROLE_CUSTOMER");
     }
 
     @Test
     void methodSecurityEnforcesCustomerAdminAndAuditorBoundaries() throws Exception {
-        UUID adminId = UUID.randomUUID();
+        UUID adminId = seedRole("ADMIN");
         String adminToken = signToken(trustedKeys, adminId.toString(), ISSUER, List.of(AUDIENCE),
                 Instant.now().plusSeconds(300), List.of("ADMIN"));
         try {
@@ -266,7 +276,7 @@ class JwtSecurityTests {
                 .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
 
         // Valid JWT on unapproved route still hits default-deny (403) with sanitized body and no session cookie
-        String validToken = signToken(trustedKeys, UUID.randomUUID().toString(), ISSUER, List.of(AUDIENCE),
+        String validToken = signToken(trustedKeys, seedRole("ADMIN").toString(), ISSUER, List.of(AUDIENCE),
                 Instant.now().plusSeconds(300), List.of("ADMIN"));
         mockMvc.perform(get("/private").header(HttpHeaders.AUTHORIZATION, "Bearer " + validToken))
                 .andExpect(status().isForbidden())
@@ -292,7 +302,6 @@ class JwtSecurityTests {
 
     @Test
     void databaseBackedLoginTokenIssuanceBruteForceProtectionAndLiveStatusEnforcement() throws Exception {
-        // Seed a test-local ledger.users table matching V2 schema (dropped in finally)
         UUID activeId = UUID.randomUUID();
         UUID suspendedId = UUID.randomUUID();
         String rawPwd = "StrongTestPass!2026";
@@ -300,17 +309,6 @@ class JwtSecurityTests {
 
         try (var migrator = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
              var sql = migrator.createStatement()) {
-            sql.execute("""
-                    CREATE TABLE ledger.users (
-                        id uuid PRIMARY KEY,
-                        email varchar(255) NOT NULL UNIQUE,
-                        full_name varchar(150) NOT NULL,
-                        password_hash varchar(255) NOT NULL,
-                        role varchar(20) NOT NULL,
-                        status varchar(20) NOT NULL
-                    )
-                    """);
-            sql.execute("GRANT SELECT ON ledger.users TO ledger_runtime");
             try (var ps = migrator.prepareStatement(
                     "INSERT INTO ledger.users (id, email, full_name, password_hash, role, status) VALUES (?, ?, ?, ?, ?, ?)")) {
                 ps.setObject(1, activeId);
@@ -377,11 +375,43 @@ class JwtSecurityTests {
                             .content("{\"email\":\"" + target + "\",\"password\":\"wrong\"}"))
                     .andExpect(status().isTooManyRequests())
                     .andExpect(header().exists(HttpHeaders.RETRY_AFTER));
-        } finally {
-            try (var migrator = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
-                 var sql = migrator.createStatement()) {
-                sql.execute("DROP TABLE IF EXISTS ledger.users");
+        }
+    }
+
+    @Test
+    void missingAndUnavailableIdentityDataRejectEvenAValidJwt() throws Exception {
+        UUID id = seedRole("CUSTOMER");
+        String token = signToken(trustedKeys, id.toString(), ISSUER, List.of(AUDIENCE),
+                Instant.now().plusSeconds(300), List.of("CUSTOMER"));
+        try (var owner = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
+             var sql = owner.createStatement()) {
+            sql.execute("ALTER TABLE ledger.users RENAME TO users_unavailable");
+            try {
+                mockMvc.perform(get("/api/v1/accounts/" + UUID.randomUUID())
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                        .andExpect(status().isUnauthorized());
+            } finally {
+                sql.execute("ALTER TABLE ledger.users_unavailable RENAME TO users");
             }
         }
+        var unavailable = org.mockito.Mockito.mock(UserAuthRepository.class);
+        org.mockito.Mockito.when(unavailable.findActiveRole(id)).thenThrow(
+                new org.springframework.dao.DataAccessResourceFailureException("fixture database outage"));
+        assertThrows(InvalidBearerTokenException.class,
+                () -> new FinancialJwtAuthenticationConverter(unavailable).convert(jwtDecoder.decode(token)));
+    }
+
+    private UUID seedRole(String role) throws Exception {
+        UUID id = UUID.randomUUID();
+        try (var owner = java.sql.DriverManager.getConnection(DB.getJdbcUrl(), "ledger_migrator", MIGRATION_PWD);
+             var sql = owner.prepareStatement("""
+                     INSERT INTO ledger.users VALUES (?, ?, 'JWT test fixture', 'unused-test-only', ?, 'ACTIVE')
+                     """)) {
+            sql.setObject(1, id);
+            sql.setString(2, id + "@finledger.local");
+            sql.setString(3, role);
+            sql.executeUpdate();
+        }
+        return id;
     }
 }

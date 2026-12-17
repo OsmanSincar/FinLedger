@@ -1,8 +1,8 @@
 # FinLedger
 
-The [financial core guide](docs/FINANCIAL_CORE.md) covers simulation-only services, deployment and privileges. The [financial API](docs/FINANCIAL_API.md) requires JWT integration before serving requests. The [security and monitoring guide](docs/SECURITY_OBSERVABILITY.md) covers the Flyway privilege callback and optional Compose monitoring.
+FinLedger 1.0.0 simulates financial operations with an internal ledger and database-backed RS256 JWT authentication. It does not move real money or connect to a bank. See the [financial API](docs/FINANCIAL_API.md), [financial core](docs/FINANCIAL_CORE.md) and [optional Compose monitoring](docs/SECURITY_OBSERVABILITY.md).
 
-Java 21 Spring Boot modular monolith with PostgreSQL 17. See the [API contract](docs/SPEC.md), [privilege model](docs/ARCHITECTURE.md), [task list](docs/TASKS.md) and [verification record](docs/STATUS.md). Commands use PowerShell, Docker Compose v2 and Linux containers.
+Java 21 Spring Boot modular monolith with PostgreSQL 17. The setup below uses PowerShell 7, Docker Compose v2 and Linux containers.
 
 ## Credentials
 
@@ -17,13 +17,27 @@ Keep a private, access-restricted `.env` at the project root. Compose reads the 
 | RUNTIME_PASSWORD | Password for ledger_runtime. The web process gets only this database secret. |
 | SPRING_PROFILES_ACTIVE | Default local, container in Compose, test in the integration harness. |
 | FINLEDGER_ENVIRONMENT | Public label, development locally or container in Compose. |
-| FINLEDGER_VERSION | Public version, default 0.0.1. |
+| FINLEDGER_VERSION | Public version, default 1.0.0. |
+| JWT_ISSUER, JWT_AUDIENCE | JWT issuer and audience. Defaults are finledger and finledger-api. |
+| JWT_PUBLIC_KEY, JWT_PRIVATE_KEY | Matching RSA keys in Base64 DER or PEM. The public key uses X.509 SPKI and the private key uses PKCS#8. |
+| JWT_ACCESS_TOKEN_TTL | Access token lifetime. Defaults to PT15M. |
 
 Generate three distinct strong passwords with a password manager. Base64-encoded random bytes work without Compose interpolation. Never commit the private file. Rotate service passwords by updating the file and repeating the upgrade steps. Changing the bootstrap password in the file alone does not change an initialized cluster.
 
 ## Fresh installation
 
-Run `Copy-Item .env.example .env` only on a new checkout. Fill in all three passwords. Then run the following commands in order. Stop on any failure.
+Run `Copy-Item .env.example .env` only on a new checkout. Fill in all three database passwords. Generate a dedicated RSA key pair in the terminal used to run Compose. Keep the same pair across app restarts if issued tokens should remain valid. Store keys securely if you need to close the terminal. The following example uses process environment variables for local development. Docker administrators can inspect container environment variables. For file-based settings, explicitly mount the key files read-only in the app container and set the corresponding JWT_PUBLIC_KEY_LOCATION and JWT_PRIVATE_KEY_LOCATION to their in-container file URIs.
+
+```powershell
+$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+$env:JWT_PUBLIC_KEY = [Convert]::ToBase64String($rsa.ExportSubjectPublicKeyInfo())
+$env:JWT_PRIVATE_KEY = [Convert]::ToBase64String($rsa.ExportPkcs8PrivateKey())
+$rsa.Dispose()
+$env:JWT_ISSUER = 'finledger-local'
+$env:JWT_AUDIENCE = 'finledger-local-api'
+```
+
+Run these commands in order and stop on any failure.
 
 ```powershell
 docker compose config --quiet
@@ -35,6 +49,35 @@ docker compose ps -a
 ```
 
 The migration service builds the shared image. Its successful exit allows Compose to launch the app. PostgreSQL and HTTP bind to host loopback on 5433 and 8080. Use `docker compose stop` to stop services. Preserve the named volume.
+
+### Provision demo users and log in
+
+Use this procedure only in a disposable simulation database. It creates three demo identities. Re-running it rotates their passwords. The example uses PostgreSQL pgcrypto to generate BCrypt hashes at cost 12. It keeps generated passwords in the invoking shell and passes them to the local database client. Keep PostgreSQL statement logging off during demo provisioning and restrict local Docker access.
+
+```powershell
+docker compose exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE EXTENSION IF NOT EXISTS pgcrypto"'
+if ($LASTEXITCODE) { throw 'pgcrypto setup failed' }
+$demoPasswords = @{}
+$hashArgs = @()
+$hashSql = @'
+\getenv pw DEMO_PASSWORD
+SELECT public.crypt(:'pw', public.gen_salt('bf', 12));
+'@
+foreach ($role in 'ADMIN', 'CUSTOMER', 'AUDITOR') {
+    $password = [guid]::NewGuid().ToString('N')
+    $demoPasswords[$role] = $password
+    $hash = ($hashSql | docker compose exec -T -e "DEMO_PASSWORD=$password" postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"').Trim()
+    if ($LASTEXITCODE -or !$hash.StartsWith('$2')) { throw 'BCrypt hashing failed' }
+    $hashArgs += @('-e', "DEMO_${role}_PASSWORD_HASH=$hash")
+}
+Get-Content -Raw ops/provision_demo_users.sql | docker compose exec -T @hashArgs postgres sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+if ($LASTEXITCODE) { throw 'Demo provisioning failed' }
+$login = @{email = 'customer@finledger.local'; password = $demoPasswords['CUSTOMER']} | ConvertTo-Json
+$session = Invoke-RestMethod http://127.0.0.1:8080/api/v1/auth/login -Method Post -ContentType 'application/json' -Body $login
+$bearer = @{Authorization = "Bearer $($session.accessToken)"}
+```
+
+The other demo emails are `admin@finledger.local` and `auditor@finledger.local`. Keep tokens and passwords out of logs. Verify response shape and authorization in the [API contract](docs/FINANCIAL_API.md). The login rate limiter reserves capacity per email and IP for this application instance. Limits reset on restart and are independent across replicas.
 
 ## Upgrade an existing TASK-001D volume
 
@@ -64,7 +107,7 @@ docker compose run --rm --no-deps -T migrate
 $runtime = (docker compose config --format json | ConvertFrom-Json).services.app.environment
 $env:POSTGRES_DB = $runtime.POSTGRES_DB
 $env:RUNTIME_PASSWORD = $runtime.RUNTIME_PASSWORD
-java -jar target/finledger-0.0.1-SNAPSHOT.jar --server.address=127.0.0.1
+java -jar target/finledger-1.0.0.jar --server.address=127.0.0.1
 ```
 
 Use a fresh terminal without exported administrator or migration credentials. Close it after stopping Java. The local profile connects to 127.0.0.1 port 5433. The container connects to postgres port 5432. Spring never parses the Compose file.

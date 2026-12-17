@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.core.convert.converter.Converter;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
@@ -18,12 +19,8 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 public final class FinancialJwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
     private final UserAuthRepository userAuthRepository;
 
-    public FinancialJwtAuthenticationConverter() {
-        this(null);
-    }
-
     public FinancialJwtAuthenticationConverter(UserAuthRepository userAuthRepository) {
-        this.userAuthRepository = userAuthRepository;
+        this.userAuthRepository = java.util.Objects.requireNonNull(userAuthRepository);
     }
 
     @Override
@@ -48,11 +45,13 @@ public final class FinancialJwtAuthenticationConverter implements Converter<Jwt,
     }
 
     private Set<FinancialRole> resolveDatabaseAuthorizedRoles(UUID userId, Set<FinancialRole> tokenRoles) {
-        if (userAuthRepository == null || !userAuthRepository.usersTableExists()) {
-            return tokenRoles;
+        FinancialRole activeDbRole;
+        try {
+            activeDbRole = userAuthRepository.findActiveRole(userId)
+                    .orElseThrow(() -> new InvalidBearerTokenException("Invalid authentication token"));
+        } catch (DataAccessException unavailable) {
+            throw new InvalidBearerTokenException("Invalid authentication token");
         }
-        FinancialRole activeDbRole = userAuthRepository.findActiveRole(userId)
-                .orElseThrow(() -> new InvalidBearerTokenException("Invalid authentication token"));
         if (!tokenRoles.contains(activeDbRole)) {
             throw new InvalidBearerTokenException("Invalid authentication token");
         }

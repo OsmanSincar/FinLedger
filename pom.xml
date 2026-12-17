@@ -10,7 +10,7 @@
 	</parent>
 	<groupId>com.finledger</groupId>
 	<artifactId>finledger</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>1.0.0</version>
 	<name>FinLedger</name>
 	<description>Secure Banking Transaction Engine</description>
 	<url/>

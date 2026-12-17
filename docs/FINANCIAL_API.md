@@ -1,6 +1,6 @@
 # Financial REST API
 
-The [OpenAPI 3.1 contract](financial-openapi.json) defines the 14 operations, schemas, roles and HTTP responses. All routes use /api/v1. This is a simulation.
+The [OpenAPI 3.1 contract](financial-openapi.json) defines the 14 financial operations and the login endpoint. All routes use /api/v1. This API serves simulated balances only.
 
 Amounts are JSON strings with up to two significant fractional places. Additional trailing zeros are accepted, and responses always use exactly two decimal places. TRY, USD and EUR are supported. Transfer requests wrap the amount, currency and optional description in the money object. Account and transaction responses exclude identity fields, password hashes, database role information and raw audit metadata. Reconciliation returns run summaries without raw discrepancy payloads.
 
@@ -8,10 +8,23 @@ Use Idempotency-Key on opening funding, deposits, withdrawals, transfers and rev
 
 Customers can create accounts, read their account activity and transfer from accounts they own. An involved customer can read a settled transaction. Customers see 404 for transactions outside their scope. Balance and history preserve the core ownership denial behavior. Administrators can change account state, fund, withdraw and reverse. Administrators and auditors can read financial records and execute reconciliation, following the core policy. Database user status and ownership checks still apply.
 
-## JWT integration
+## Authentication
 
-The current filter chain returns a structured 401 on financial paths and requires the integrated JWT chain before serving these routes. Integrate with Antigravity's TASK-003A resource server. Replace DisabledFinancialRoutes with explicit authenticated matchers for these financial paths and preserve the default-deny policy for other routes. Retain method authorization and the existing database checks. Keep one EnableMethodSecurity configuration in the result.
+Provision users and matching RSA keys using the [installation guide](../README.md). Send login credentials as JSON.
 
-Register a CurrentPrincipal bean that reads the verified AuthenticatedPrincipal from the authenticated SecurityContext and returns its userId. Accept only the JWT branch's typed authentication. The converter must expose ROLE_CUSTOMER, ROLE_ADMIN and ROLE_AUDITOR to Spring method security. Use the security error writer for consistent 401 and 403 responses from the filter chain. Client bodies and headers provide no identity or role inputs. Verify missing, invalid, expired and valid bearer credentials and ownership using signed tokens before enabling the API.
+```http
+POST /api/v1/auth/login HTTP/1.1
+Content-Type: application/json
 
-The controller tests use internal fixture principals and the actual PostgreSQL financial services. The server test exercises the disabled routes. JWT authorization and token validation remain integration work.
+{"email":"customer@finledger.local","password":"<generated demo password>"}
+```
+
+The successful response is HTTP 200 with Cache-Control set to no-store. The default expiry is 900 seconds.
+
+```json
+{"accessToken":"<signed RS256 token>","tokenType":"Bearer","expiresInSeconds":900}
+```
+
+Send `Authorization: Bearer <accessToken>` on financial requests. The server verifies signature, issuer, audience and expiry, derives the actor from the verified subject, then reads the current active identity and role from PostgreSQL. Role claims alone grant no access. Financial endpoints return 401 for missing or invalid credentials and 403 for denied operations.
+
+Login returns 400 for invalid request input, 401 for rejected credentials and 429 with Retry-After when admission is blocked. Failed and in-flight attempts use the per-email and per-IP budget. The current process permits at most five per email and ten per IP within the 60-second budget. Rate state is bounded and local to one application instance.

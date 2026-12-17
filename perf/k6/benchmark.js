@@ -8,32 +8,31 @@ const WARMUP_S = parseInt(__ENV.WARMUP_SECONDS || '5', 10);
 const MEASURE_S = parseInt(__ENV.MEASURE_SECONDS || '12', 10);
 const RUN_ID = __ENV.RUN_ID || `${SCENARIO}_vu${VUS}`;
 const SHARED_KEY = __ENV.SHARED_KEY || `K-DUP-${RUN_ID}`;
+const PHASE = __ENV.PHASE;
+const NONCE = __ENV.RESULT_NONCE;
+if (!NONCE || !['warmup', 'measure'].includes(PHASE)) throw new Error('Missing phase or result nonce');
 
 const fixture = JSON.parse(open('/fixtures/fixture.json'));
 
 const measuredRequests = new Counter('measured_requests');
 const measuredTx201 = new Counter('measured_tx_201');
+const measuredReads = new Counter('measured_reads_200');
 const measuredBusiness422 = new Counter('measured_business_422');
 const measuredSystemErrors = new Counter('measured_system_errors');
 const measuredLatency = new Trend('measured_latency', true);
 
 export const options = {
   scenarios: {
-    warmup: {
+    phase: {
       executor: 'constant-vus',
       vus: VUS,
-      duration: `${WARMUP_S}s`,
-      exec: 'warmupPhase',
-      gracefulStop: '2s',
+      duration: `${PHASE === 'warmup' ? WARMUP_S : MEASURE_S}s`,
+      gracefulStop: '12s',
     },
-    measure: {
-      executor: 'constant-vus',
-      vus: VUS,
-      startTime: `${WARMUP_S + 1}s`,
-      duration: `${MEASURE_S}s`,
-      exec: 'measurePhase',
-      gracefulStop: '3s',
-    },
+  },
+  thresholds: {
+    measured_system_errors: ['count==0'],
+    measured_requests: ['count>0'],
   },
   summaryTrendStats: ['avg', 'min', 'med', 'p(50)', 'p(95)', 'p(99)', 'max'],
 };
@@ -55,7 +54,7 @@ function executeOnce(isMeasure) {
   let res;
   let isWrite = false;
 
-  if (SCENARIO === 'balance') {
+  if (SCENARIO === 'balance' || (!isMeasure && ['competing_balance', 'duplicate_idempotent'].includes(SCENARIO))) {
     const pair = fixture.independentPairs[vuIdx % fixture.independentPairs.length];
     res = http.get(`${BASE_URL}/api/v1/accounts/${pair.srcAccountId}/balance`, {
       headers: authHeaders(pair.srcJwt),
@@ -82,16 +81,7 @@ function executeOnce(isMeasure) {
     });
   } else if (SCENARIO === 'competing_balance') {
     isWrite = true;
-    // Warmup uses an independent balance read so we do not drain the contested balance before measurement!
-    if (!isMeasure) {
-      const pair = fixture.independentPairs[vuIdx % fixture.independentPairs.length];
-      res = http.get(`${BASE_URL}/api/v1/accounts/${pair.srcAccountId}/balance`, {
-        headers: authHeaders(pair.srcJwt),
-        timeout: '10s',
-      });
-      return;
-    }
-    const c = fixture.competing[RUN_ID] || fixture.competing.default;
+    const c = fixture.competing[RUN_ID.replace(/-measure$/, '')];
     const key = `${RUN_ID}-M-${__VU}-${iter}`;
     const body = JSON.stringify({
       sourceAccountId: c.srcAccountId,
@@ -118,15 +108,7 @@ function executeOnce(isMeasure) {
     });
   } else if (SCENARIO === 'duplicate_idempotent') {
     isWrite = true;
-    if (!isMeasure) {
-      const pair = fixture.independentPairs[vuIdx % fixture.independentPairs.length];
-      res = http.get(`${BASE_URL}/api/v1/accounts/${pair.srcAccountId}/balance`, {
-        headers: authHeaders(pair.srcJwt),
-        timeout: '10s',
-      });
-      return;
-    }
-    const dup = fixture.duplicate[RUN_ID] || fixture.duplicate.default;
+    const dup = fixture.duplicate[RUN_ID.replace(/-measure$/, '')];
     const body = JSON.stringify({
       sourceAccountId: dup.srcAccountId,
       destinationAccountId: dup.dstAccountId,
@@ -166,25 +148,29 @@ function executeOnce(isMeasure) {
     }
   }
 
-  if (isMeasure && res) {
-    measuredRequests.add(1);
-    measuredLatency.add(res.timings.duration);
-    if (res.status === 201) {
-      measuredTx201.add(1);
-    } else if (res.status === 422 && SCENARIO === 'competing_balance') {
-      measuredBusiness422.add(1);
-    } else if (res.status !== 200) {
-      measuredSystemErrors.add(1);
+  measuredRequests.add(1);
+  if (res) measuredLatency.add(res.timings.duration);
+  let category = 'failure';
+  if (res && !isWrite && res.status === 200) {
+    category = 'read';
+  } else if (res && isWrite && res.status === 201) {
+    category = 'posting';
+  } else if (res && isWrite && res.status === 422 && SCENARIO === 'competing_balance') {
+    try {
+      if (res.json('code') === 'INSUFFICIENT_FUNDS') category = 'insufficient';
+    } catch (_) {
+      // A malformed body is an unexpected result.
     }
   }
+  measuredReads.add(category === 'read' ? 1 : 0);
+  measuredTx201.add(category === 'posting' ? 1 : 0);
+  measuredBusiness422.add(category === 'insufficient' ? 1 : 0);
+  measuredSystemErrors.add(category === 'failure' ? 1 : 0);
+  if (category === 'failure') console.error(`Unexpected ${isWrite ? 'write' : 'read'} HTTP status ${res ? res.status : 0}`);
 }
 
-export function warmupPhase() {
-  executeOnce(false);
-}
-
-export function measurePhase() {
-  executeOnce(true);
+export default function () {
+  executeOnce(PHASE === 'measure');
 }
 
 export function handleSummary(data) {
@@ -194,17 +180,21 @@ export function handleSummary(data) {
   const biz422 = m.measured_business_422 ? m.measured_business_422.values.count : 0;
   const sysErr = m.measured_system_errors ? m.measured_system_errors.values.count : 0;
   const lat = m.measured_latency ? m.measured_latency.values : {};
+  const seconds = PHASE === 'warmup' ? WARMUP_S : MEASURE_S;
 
   const summary = {
     runId: RUN_ID,
+    nonce: NONCE,
+    phase: PHASE,
     scenario: SCENARIO,
     vus: VUS,
     warmupSeconds: WARMUP_S,
     measureSeconds: MEASURE_S,
     requests: reqCount,
-    rps: Number((reqCount / MEASURE_S).toFixed(2)),
+    rps: Number((reqCount / seconds).toFixed(2)),
+    read200Count: m.measured_reads_200.values.count,
     tx201Count: tx201,
-    tx201PerSec: Number((tx201 / MEASURE_S).toFixed(2)),
+    tx201PerSec: Number((tx201 / seconds).toFixed(2)),
     businessRejections422: biz422,
     systemErrors: sysErr,
     errorRatePct: reqCount > 0 ? Number(((sysErr / reqCount) * 100).toFixed(3)) : 0,

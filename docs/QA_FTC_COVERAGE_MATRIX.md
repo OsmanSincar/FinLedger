@@ -2,7 +2,7 @@
 
 > **QA Integration Branch:** `qa/task-002b-acceptance`  
 > **Financial Core Under Test:** `020dec2b92b001be009d95258b8d2ce5f131a08d`  
-> **Policy:** Mandatory schema/function assertions enforced (`assertFinancialSchemaReady`, `assertPostingFunctionsReady`); zero soft assumptions; only genuinely HTTP/JWT-dependent tests (`FTC-022`, `FTC-025`) remain pending until `TASK-003B`.
+> **Policy:** Mandatory schema and function assertions are enforced. FTC-022 and FTC-025 execute against signed JWTs over HTTP in FinancialJwtEndToEndTests.
 
 | FTC ID | Priority | Severity | Test Class & Method | Status | Notes |
 |---|---|---|---|---|---|

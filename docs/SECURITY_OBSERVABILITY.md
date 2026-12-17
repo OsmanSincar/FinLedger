@@ -8,9 +8,9 @@ The static repeatable file preserves the original Flyway script identity. An exi
 
 ## REST coverage
 
-Maven clean verify discovered 103 cases. It passed 101 with zero failures and zero errors. The independent QA source tests are identical to the acceptance branch. Its two JWT-dependent cases remain explicitly disabled. The security suite verifies consecutive Flyway invocations with no history growth, including a failed callback on an already migrated schema.
+The 1.0.0 Maven verification passed 112 tests, including all 26 independent financial FTC cases. JWT cases execute with signed tokens over HTTP. The security suite verifies consecutive Flyway invocations with no history growth, including a failed callback on an already migrated schema.
 
-The following methods are in FinancialRestTests. They use fixture principals, real Spring method authorization and disposable PostgreSQL. FinledgerApplicationTests makes real HTTP requests to the still-closed financial routes. JWT integration owns signed-token HTTP cases.
+The following methods are in FinancialRestTests. They use fixture principals, Spring method authorization and disposable PostgreSQL. FinancialJwtEndToEndTests covers the signed-token HTTP cases.
 
 | Operation | Contract coverage |
 | --- | --- |
@@ -55,4 +55,4 @@ docker compose -f compose.yaml -f compose.monitoring.yaml --profile monitoring u
 
 Open Prometheus at [localhost:9090](http://localhost:9090/targets) and confirm the finledger target is UP. Open Grafana at [localhost:3000](http://localhost:3000) and sign in as admin using the Grafana secret. The Prometheus data source is preconfigured. In Explore try `up{job="finledger"}` and `hikaricp_connections_active / hikaricp_connections_max`. The Prometheus UI is for local use and binds to loopback. The app serves metrics to the dedicated scrape user over the local Compose network. This credential grants no financial API or JWT access. Use a protected network and TLS for scrapes outside local development. Grafana and Prometheus data are ephemeral in this setup.
 
-For a host-run app, add the monitoring profile to the local profile and set FINLEDGER_MONITORING_PASSWORD_FILE to an absolute path. The base profile exposes health only. The monitoring profile adds authenticated GET /actuator/prometheus. Keep that exact endpoint matcher when integrating the JWT chain.
+For a host-run app, add the monitoring profile to the local profile and set FINLEDGER_MONITORING_PASSWORD_FILE to an absolute path. The base Actuator exposure includes only health. The monitoring profile adds authenticated GET /actuator/prometheus using a separate credential from the JWT chain.
